@@ -439,6 +439,11 @@ class Processor:
             if plan is not None and order.reverse:
                 plan = plan.reversed()
             self.guidance.take_order(order, previous, plan)
+        if self.monitor is not None and order.kind is Kind.TRACK:
+            if order.resume_from_waypoint_id is not None:
+                # Arrival is the monitor's to judge: sailing on from a named waypoint must be
+                # judged there too, or from the end of a route it is "arrived" at once.
+                self.monitor.rejoin(order.resume_from_waypoint_id, voyage_id)
 
     def _expire_order(self, now_ns: int) -> None:
         """An order is given for a voyage. Once that voyage is no longer the one selected — ended,

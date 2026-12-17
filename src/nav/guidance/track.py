@@ -85,6 +85,9 @@ class TrackGuide:
         self._route: tuple[str, int] | None = None
         self._to_id: str | None = None
         self._arrived = False
+        #: Rejoined at a named waypoint: steer for it until it is reached, rather than re-acquire
+        #: the nearest leg ahead -- which, from the end of a route, is the last leg again.
+        self._held = False
 
     def follow(self, plan: RoutePlan, own: Own) -> TrackState:
         wps = plan.waypoints
@@ -98,7 +101,7 @@ class TrackGuide:
         if to is None or to < 1:
             to = self._acquire(plan, own) + 1
             self._arrived = False
-        elif not self._arrived:
+        elif not self._arrived and not self._held:
             to = self._reacquire_forward(plan, to - 1, own) + 1
 
         while not self._arrived:
@@ -109,7 +112,7 @@ class TrackGuide:
                 # The closing waypoint is the first again: turn onto the first leg at its
                 # wheel-over, as at any other mark, and never arrive.
                 if along >= length - self._closing_wheel_over_m(plan):
-                    to = 1
+                    to, self._held = 1, False
                 break
             if to == last:
                 capture = self._capture_m(plan, to)
@@ -121,6 +124,7 @@ class TrackGuide:
                 break
             if along >= length - self.wheel_over_m(plan, to):
                 to += 1
+                self._held = False  # the rejoined mark is reached: on as usual from here
                 continue
             break
         self._to_id = wps[to].id
@@ -182,6 +186,7 @@ class TrackGuide:
             return
         self._route = (plan.route_id, plan.edition)
         self._to_id = plan.waypoints[max(i, 1)].id
+        self._held = True
 
     def helm_heading(self, heading_deg: float, own: Own) -> HelmOrder:
         """The order for a heading, with no drift correction: an ordered heading is where she

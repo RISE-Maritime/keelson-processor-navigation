@@ -54,9 +54,23 @@ class ProgressTracker:
         self._route_id: str | None = None
         self._from_id: str | None = None
         self._arrived = False
+        #: Rejoined at a named waypoint: keep that leg until it is sailed, rather than re-acquire
+        #: the nearest one ahead -- which, from the end of a route, is the last leg again.
+        self._held = False
 
     def reset(self) -> None:
-        self._route_id, self._from_id, self._arrived = None, None, False
+        self._route_id, self._from_id, self._arrived, self._held = None, None, False, False
+
+    def rejoin(self, plan: RoutePlan, waypoint_id: str) -> bool:
+        """Sail on from ``waypoint_id``: the leg that arrives there (the first leg for the first
+        waypoint), as guidance steers it (`TrackGuide.rejoin`). False when it is not on the plan."""
+        i = plan.index_of(waypoint_id)
+        if i is None or len(plan.waypoints) < 2:
+            return False
+        self._route_id = plan.route_id
+        self._from_id = plan.waypoints[max(i, 1) - 1].id
+        self._arrived, self._held = False, True
+        return True
 
     def update(self, plan: RoutePlan, lat: float, lon: float, sog_knots: float | None) -> Progress:
         wps = plan.waypoints
@@ -69,7 +83,7 @@ class ProgressTracker:
         if leg is None or leg > last_leg:
             leg = self._acquire(plan, lat, lon)
             self._arrived = False
-        elif not self._arrived:
+        elif not self._arrived and not self._held:
             leg = self._reacquire_forward(plan, leg, lat, lon)
 
         while not self._arrived:
@@ -80,6 +94,7 @@ class ProgressTracker:
             reached = along >= length - capture or g.haversine_m(lat, lon, b.lat, b.lon) <= capture
             if not reached:
                 break
+            self._held = False  # the rejoined leg is sailed: on as usual from here
             if leg == last_leg and plan.circuit:
                 leg = 0  # the closing waypoint is the first: on round again (keelson#493)
                 break

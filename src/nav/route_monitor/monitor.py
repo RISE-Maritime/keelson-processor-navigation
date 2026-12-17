@@ -49,6 +49,14 @@ class RouteMonitor:
         self._approach_latched = False
         self._rate = LateralRate()
         self.status = MonitorStatus()
+        #: (waypoint id, voyage id) an order said to sail on from, until that voyage is monitored.
+        self._rejoin: tuple[str, str | None] | None = None
+
+    def rejoin(self, waypoint_id: str, voyage_id: str | None) -> None:
+        """An order to sail on from ``waypoint_id`` (`resume_from_waypoint_id`): progress follows
+        guidance there instead of re-acquiring the nearest leg, from the first step that monitors
+        ``voyage_id`` (any voyage when None). A later order replaces it."""
+        self._rejoin = (waypoint_id, voyage_id)
 
     def step(self, world: WorldSnapshot, selection: Selection, now_ns: int) -> list[Emit]:
         out: list[Emit] = []
@@ -75,6 +83,14 @@ class RouteMonitor:
             self.progress.reset()
 
         plan = selection.plan
+        pending = self._rejoin
+        if pending is not None and plan is not None and (
+            pending[1] is None or (selection.voyage and selection.voyage.voyage_id == pending[1])
+        ):
+            # Once the voyage it was ordered for is the one monitored: applied earlier, the new
+            # voyage's token change above would have reset it away.
+            self.progress.rejoin(plan, pending[0])
+            self._rejoin = None
         if plan is None:
             self.status = MonitorStatus()
             out += self._alarm_emits(now_ns, wanted_alarms)
