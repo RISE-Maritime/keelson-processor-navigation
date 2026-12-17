@@ -32,6 +32,8 @@ def test_a_complete_guidance_config_is_valid(gconf):
         (lambda c: c["guidance"].update(publish_hz=5.0), "10-20"),
         (lambda c: c["guidance"].update(publish_hz=25.0), "10-20"),
         (lambda c: c["guidance"].update(backend="goto"), "Phase 6"),
+        (lambda c: c["guidance"].update(backend="gate"), "decision 0001"),
+        (lambda c: c["guidance"].update(gate={"dofs": {}}), "unknown guidance"),
         (lambda c: c["guidance"].update(command_hold_s=1.5), "max_axis_age_s"),
         (lambda c: c["guidance"].update(command_hold_s=0.1), "two axis publications"),
         (lambda c: c["guidance"].update(bogus=1), "unknown guidance"),

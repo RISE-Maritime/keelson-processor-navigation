@@ -26,7 +26,6 @@ from .conduct.state import Mode, NavigationState, RouteRef
 from .control import settings as settings_mod
 from .control.commands import Context, Controller, InvalidRequest, Outcome, Pending
 from .control.orders import TRACK, GuidanceOrder, Kind
-from .guidance import candidates as candidates_mod
 from .guidance.axes import UNKNOWN as HELM_UNKNOWN
 from .guidance.axes import Actuation, ownership
 from .guidance.guide import MODULE as GUIDANCE
@@ -116,15 +115,10 @@ class Processor:
         self.controller = Controller(conf, id_factory) if self.enabled(CONTROL) else None
         self.order = TRACK  # the guidance order in force (navigation_control/v1)
         # The human decision in force has an id this process draws (NavigationState.order_id,
-        # crowsnest-dev#94): a gate checks a HUMAN_ORDER candidate against it. None: no order taken.
+        # crowsnest-dev#94): a station reads which decision she is carrying out. None: no order taken.
         self._new_id = id_factory or (lambda: __import__("uuid").uuid4().hex)
         self._order_id: str | None = None
         self._ordered_by = ""
-        # Behind a motion gate (guidance.backend: gate): the candidates to propose, and why a
-        # mapped DOF gets none (logged when it changes).
-        self._gate = conf.get("guidance", {}).get("backend") == "gate"
-        self._candidates: tuple = ()
-        self._candidate_why: tuple = ()
         # Advice published on an earlier tick: delivered, so a veto could be answered (#94).
         self._published_advice: set[str] = set()
         # What this keelson build's NavigationState carries (#90's and #94's fields).
@@ -177,12 +171,8 @@ class Processor:
 
     @property
     def actuation(self) -> Actuation:
-        """What guidance wants on the helm now. Silence unless guidance is driving. Behind a gate it
-        carries the candidates, and never a mapping request: that backend never installs one."""
-        act = self.guidance.actuation if self.guidance is not None else Actuation()
-        if self._gate:
-            return replace(act, mapping=None, candidates=self._candidates)
-        return act
+        """What guidance wants on the helm now. Silence unless guidance is driving."""
+        return self.guidance.actuation if self.guidance is not None else Actuation()
 
     def target_publications(self) -> dict[str, tuple[str, ...]]:
         """Subjects each module publishes under ``@target``; they also get a target-scoped token."""
@@ -429,7 +419,7 @@ class Processor:
         self._orders_taken += 1
         # Every order taken is a new decision, with a new id: never one the request chose.
         self._order_id, self._ordered_by = self._new_id(), ordered_by
-        self._next_state_ns = None  # published at once, before any candidate names the new id
+        self._next_state_ns = None  # published at once, so the new id is on the bus at once
         if self.guidance is not None:
             plan = None
             snap = self.world.snapshot()
@@ -653,8 +643,6 @@ class Processor:
                     order=self.order,
                 )
             ]
-            if self._gate:
-                self._gate_candidates(now_ns, accepted, self.lease_book.holder(now_ns))
         return out
 
     def _lease_step(
@@ -914,23 +902,12 @@ class Processor:
         )
 
     def _helm(self, now_ns: int) -> str:
-        if self._gate:
-            gm = self._gate_map(now_ns)
-            gd = self.conf["guidance"]
-            return candidates_mod.gate_ownership(gm, self.conf["source_base"], gd["gate"]["dofs"])
         heard = self.world.helm()
         if heard is None or now_ns - heard[1] > self.conf["guidance"]["mapping_max_age_s"] * 1e9:
             return HELM_UNKNOWN
         return ownership(
             heard[0], self.conf["entity_id"], config_mod.module_source_id(self.conf, GUIDANCE)
         )
-
-    def _gate_map(self, now_ns: int):
-        """The gate's map as last read, or None when unread or older than mapping_max_age_s."""
-        heard = self.world.gate()
-        if heard is None or now_ns - heard[1] > self.conf["guidance"]["mapping_max_age_s"] * 1e9:
-            return None
-        return heard[0]
 
     def _order_in_force(self, accepted) -> tuple[str | None, str]:
         """The human decision this process is carrying out, as NavigationState.order_id names it.
@@ -943,36 +920,6 @@ class Processor:
         if self._order_id is not None and (self.directed or self.conn_held):
             return self._order_id, self._ordered_by
         return None, ""
-
-    def _gate_candidates(self, now_ns: int, accepted, holder) -> None:
-        """Behind a gate: one candidate per DOF this process is mapped to, with both bases."""
-        order_id, _ = self._order_in_force(accepted)
-        found, why = candidates_mod.candidates(
-            self.guidance.actuation.axes
-            if now_ns <= self.guidance.actuation.valid_until_ns
-            else None,
-            self._gate_map(now_ns),
-            self.conf["guidance"]["gate"]["dofs"],
-            self.conf["source_base"],
-            config_mod.controller_id(self.conf),
-            self.nav_doc,
-            holder.controller_id if holder is not None else None,
-            self.world.gate_epoch(),
-            accepted is not None,
-            accepted.advice_id if accepted is not None else None,
-            self.order.kind.value,
-            order_id,
-        )
-        self._candidates = found
-        if why != self._candidate_why:
-            self._candidate_why = why
-            if why:
-                self._decide(
-                    now_ns,
-                    "KIND_GUIDANCE_ORDER",
-                    config_mod.module_source_id(self.conf, GUIDANCE),
-                    "behind the gate: " + "; ".join(why),
-                )
 
     def _restricted(self, snapshot, now_ns: int) -> bool:
         visibility = self._visibility(snapshot, now_ns)
