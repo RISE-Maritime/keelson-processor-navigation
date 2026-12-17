@@ -76,6 +76,9 @@ class RoutePlan:
     default_planned_sog_knots: float | None = None
     default_radius_m: float | None = None
     limits: RouteLimits = field(default_factory=RouteLimits)
+    #: Sailed as a circuit (keelson#493 Track.repeat): the last waypoint is a copy of the first,
+    #: and reaching it turns her onto the first leg again instead of arriving.
+    circuit: bool = False
 
     def problems(self) -> list[str]:
         """Reasons this plan cannot be monitored. Empty when it can."""
@@ -143,6 +146,19 @@ class RoutePlan:
                     )
                 )
         return replace(self, waypoints=tuple(out))
+
+    def closed(self) -> RoutePlan:
+        """The same edition as a circuit (keelson#493 Track.repeat): the first waypoint again at the
+        end, so the closing leg -- the one leaving the last waypoint, with its limits and planned
+        speed -- runs back to the start. The copy has an id of its own, `{first id}~`, because a
+        waypoint is found by id; the edition and route id are unchanged."""
+        from dataclasses import replace
+
+        if self.circuit or len(self.waypoints) < 2:
+            return replace(self, circuit=True)
+        first = self.waypoints[0]
+        closing = replace(first, id=f"{first.id}~")
+        return replace(self, waypoints=(*self.waypoints, closing), circuit=True)
 
 
 @dataclass(frozen=True)

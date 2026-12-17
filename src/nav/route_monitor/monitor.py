@@ -69,8 +69,10 @@ class RouteMonitor:
             self._approach_latched = False
             self._rate.reset()
             self._next_exec_ns = None
-            if selection.plan is None:
-                self.progress.reset()
+            # A new voyage (or none) starts its progress afresh: kept, a finished voyage's arrival
+            # latched the next one on the same route at its end (2026-12-17). A new edition of the
+            # same voyage keeps its place: that is the same token.
+            self.progress.reset()
 
         plan = selection.plan
         if plan is None:

@@ -80,6 +80,9 @@ class ProgressTracker:
             reached = along >= length - capture or g.haversine_m(lat, lon, b.lat, b.lon) <= capture
             if not reached:
                 break
+            if leg == last_leg and plan.circuit:
+                leg = 0  # the closing waypoint is the first: on round again (keelson#493)
+                break
             if leg == last_leg:
                 self._arrived = True
             else:

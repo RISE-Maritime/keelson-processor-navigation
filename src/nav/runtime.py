@@ -234,6 +234,9 @@ class Processor:
         # direction she actually sails; route_ref still names the edition.
         if self.order.reverse and self.selection.plan is not None:
             self.selection = replace(self.selection, plan=self.selection.plan.reversed())
+        # keelson#493 Track.repeat: a circuit, after any reversal so it closes the way she sails.
+        if self.order.repeat and self.order.kind is Kind.TRACK and self.selection.plan is not None:
+            self.selection = replace(self.selection, plan=self.selection.plan.closed())
         if self.monitor is not None:
             outputs += [
                 Output(ROUTE_MONITOR, e.subject, e.payload, e.source_id)
@@ -417,7 +420,12 @@ class Processor:
         )
 
     def _take_order(self, order, voyage_id: str | None, ordered_by: str) -> None:
+        new_voyage = voyage_id is not None and voyage_id != self._order_voyage
         previous, self.order, self._order_voyage = self.order, order, voyage_id
+        if new_voyage and self.guidance is not None:
+            # A new voyage sails its route from where she is, never from where the last voyage left
+            # off: its arrival latch held her "already at the final waypoint" (2026-12-17).
+            self.guidance.track.reset()
         self._orders_taken += 1
         # Every order taken is a new decision, with a new id: never one the request chose.
         self._order_id, self._ordered_by = self._new_id(), ordered_by

@@ -45,6 +45,9 @@ class GuidanceOrder:
     offset_fraction: float | None = None
     reverse: bool = False
     speed_factor: float | None = None  # the planned speed times this (keelson#324)
+    # keelson#493, TRACK only: sail the route as a circuit, closing from its last waypoint to its
+    # first, round and round; arrival never ends the voyage.
+    repeat: bool = False
 
     @property
     def steers_off_track(self) -> bool:
@@ -67,6 +70,8 @@ class GuidanceOrder:
                 track["cross_track_offset_fraction"] = self.offset_fraction
             if self.reverse:
                 track["reverse"] = True
+            if self.repeat:
+                track["repeat"] = True
             payload: dict = {"track": track}
         elif self.kind is Kind.HOLD:
             payload = {"hold": {}}
@@ -144,6 +149,7 @@ class GuidanceOrder:
                 offset_fraction=off_f or None,
                 reverse=bool(track.get("reverse", False)),
                 speed_factor=factor,
+                repeat=bool(track.get("repeat", False)),
             )
         if kind is Kind.HOLD:
             return cls(Kind.HOLD, None, None, speed)
@@ -201,6 +207,7 @@ class GuidanceOrder:
                 else ""
             )
             reverse = " reversed" if self.reverse else ""
+            reverse += " repeating" if self.repeat else ""
             if self.offset_m:
                 side = "STBD" if self.offset_m > 0 else "PORT"
                 offset = f", {side} {abs(self.offset_m):g} m"

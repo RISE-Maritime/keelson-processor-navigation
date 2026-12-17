@@ -105,6 +105,12 @@ class TrackGuide:
             a, b = wps[to - 1], wps[to]
             length = g.haversine_m(a.lat, a.lon, b.lat, b.lon)
             along = g.along_track_m(a.lat, a.lon, b.lat, b.lon, own.lat, own.lon)
+            if to == last and plan.circuit:
+                # The closing waypoint is the first again: turn onto the first leg at its
+                # wheel-over, as at any other mark, and never arrive.
+                if along >= length - self._closing_wheel_over_m(plan):
+                    to = 1
+                break
             if to == last:
                 capture = self._capture_m(plan, to)
                 if (
@@ -210,6 +216,21 @@ class TrackGuide:
         return g.destination(
             own.lat, own.lon, own.cog_deg, own.sog_knots * KNOT_MPS * self.cfg.predict_s
         )
+
+    def _closing_wheel_over_m(self, plan: RoutePlan) -> float:
+        """The wheel-over at a circuit's closing waypoint: the turn from the closing leg onto the
+        first leg, by the first waypoint's radius."""
+        wps = plan.waypoints
+        a, b, c = wps[-2], wps[-1], wps[1]
+        leg_in = g.haversine_m(a.lat, a.lon, b.lat, b.lon)
+        authored = wps[0].wheel_over_distance_m
+        if authored is not None and authored >= 0:
+            return min(authored, leg_in)
+        leg_out_bearing = g.bearing_deg(b.lat, b.lon, c.lat, c.lon)
+        delta = abs(wrap180(leg_out_bearing - g.bearing_deg(a.lat, a.lon, b.lat, b.lon)))
+        radius = plan.radius_m(0)
+        radius = radius if radius is not None and radius > 0 else self.cfg.default_turn_radius_m
+        return min(radius * math.tan(math.radians(min(delta, 170.0)) / 2.0), 0.5 * leg_in)
 
     def _capture_m(self, plan: RoutePlan, i: int) -> float:
         radius = plan.radius_m(i)
