@@ -242,8 +242,8 @@ def test_guidance_publications_are_declared(guidance_conf):
         "joystick_x_pct",
         "joystick_y_pct",
         "navigation_setpoint",
-        "heading_setpoint_deg",
-        "course_over_ground_setpoint_deg",
+        "heading_true_north_deg_setpoint",
+        "course_over_ground_deg_setpoint",
     )
     assert pubs["decision_log"] == ("navigation_decision",)
 

@@ -81,10 +81,10 @@ def test_guidance_maps_the_helm_drives_and_goes_silent_when_the_lease_is_pulled(
 
     subs = [
         session.declare_subscriber(
-            key("heading_setpoint_deg", "navigation/0/guidance"), on_setpoint
+            key("heading_true_north_deg_setpoint", "navigation/0/guidance"), on_setpoint
         ),
         session.declare_subscriber(
-            key("course_over_ground_setpoint_deg", "navigation/0/guidance"), on_setpoint
+            key("course_over_ground_deg_setpoint", "navigation/0/guidance"), on_setpoint
         ),
         session.declare_subscriber(key("joystick_x_pct", "navigation/0/guidance"), on_axis),
         session.declare_subscriber(key("joystick_y_pct", "navigation/0/guidance"), on_axis),
@@ -161,7 +161,7 @@ def test_guidance_maps_the_helm_drives_and_goes_silent_when_the_lease_is_pulled(
 
     # keelson#316 setpoints, typed on their own subjects: on the track the helm steers a course.
     named = {s for s, _ in setpoints}
-    assert named == {"heading_setpoint_deg", "course_over_ground_setpoint_deg"}, named
+    assert named == {"heading_true_north_deg_setpoint", "course_over_ground_deg_setpoint"}, named
     assert all(0.0 <= v < 360.0 for _, v in setpoints)
 
     after = [a for a in axes if a[2] > pulled_at + 0.3]

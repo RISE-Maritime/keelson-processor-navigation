@@ -450,7 +450,7 @@ def test_a_go_to_steers_for_the_position_then_holds_and_makes_back_for_it(contro
     assert abs(setpoint["steering"]["course_over_ground_deg"] - 90.0) < 0.5
     assert setpoint["actuation"]["steering_pct"] > 0  # heading 000 -> 090: starboard
     assert setpoint["propulsion"]["sog_mps"] > 0
-    assert abs(rig.published("heading_setpoint_deg")[-1].payload["value"] - 90.0) < 0.5
+    assert abs(rig.published("heading_true_north_deg_setpoint")[-1].payload["value"] - 90.0) < 0.5
     state = rig.published("navigation_state")[-1].payload
     assert state["guidance_order"] == order
     assert check_payload(state, parse("NavigationState.proto", "NavigationState")) == []
@@ -497,19 +497,19 @@ def test_a_go_to_keeps_her_speed_but_makes_way_from_a_standstill(control_conf):
 def test_setpoint_subjects_name_the_frame_the_helm_steers_by(control_conf):
     rig = _underway(control_conf)
     rig.run(1.0)
-    assert rig.published("course_over_ground_setpoint_deg")  # on the track: a course
-    assert rig.published("heading_setpoint_deg")
+    assert rig.published("course_over_ground_deg_setpoint")  # on the track: a course
+    assert rig.published("heading_true_north_deg_setpoint")
     token = {"caller": caller(token="grant-1")}
     rig.call("set_guidance_order", {**token, "order": {"heading_deg": 45.0}})
     rig.out.clear()
     rig.run(1.0)
-    assert rig.published("heading_setpoint_deg")[-1].payload["value"] == 45.0
-    assert not rig.published("course_over_ground_setpoint_deg")  # a heading has no course
+    assert rig.published("heading_true_north_deg_setpoint")[-1].payload["value"] == 45.0
+    assert not rig.published("course_over_ground_deg_setpoint")  # a heading has no course
     rig.call("set_guidance_order", {**token, "order": {"hold": {}}})
     rig.out.clear()
     rig.run(1.0)
-    assert not rig.published("heading_setpoint_deg")  # absent when nobody holds one
-    assert not rig.published("course_over_ground_setpoint_deg")
+    assert not rig.published("heading_true_north_deg_setpoint")  # absent when nobody holds one
+    assert not rig.published("course_over_ground_deg_setpoint")
 
 
 def _loiter(lat, lon, radius, back=None) -> dict:
@@ -551,7 +551,7 @@ def test_a_loiter_makes_for_the_point_drifts_and_makes_back_past_the_radius(cont
         assert rig.p.actuation.axes == (0.0, 0.0)
     rig.out.clear()
     rig.run(1.0)
-    assert not rig.published("heading_setpoint_deg")  # no setpoint while drifting
+    assert not rig.published("heading_true_north_deg_setpoint")  # no setpoint while drifting
 
     # Carried past the radius: back at the return speed, until near the point again.
     rig.pos = g.destination(*centre, 270.0, 160.0)

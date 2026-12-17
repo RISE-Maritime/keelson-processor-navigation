@@ -250,8 +250,8 @@ follows it: `SUB_MODE_STEERING` for a course or heading, `SUB_MODE_HOLDING` for 
 steers for the position (`SUB_MODE_STEERING`), at the speed she has or `default_sog_knots` from a
 standstill; inside the radius it holds with neutral axes (`SUB_MODE_HOLDING`, the order still in
 force), and makes for the position again once she drifts out past twice the radius. While it steers,
-guidance also publishes keelson#316's `heading_setpoint_deg` and, unless the frame is a heading,
-`course_over_ground_setpoint_deg` (TimestampedFloat, `navigation/0/guidance`); neither is published
+guidance also publishes keelson#316's `heading_true_north_deg_setpoint` and, unless the frame is a heading,
+`course_over_ground_deg_setpoint` (TimestampedFloat, `navigation/0/guidance`); neither is published
 while it holds or goes neutral. A `loiter` makes for its position like a go_to, lies neutral once
 near it (`SUB_MODE_HOLDING`), and past `radius_m` makes back at the return speed (`SUB_MODE_STEERING`)
 until near it again. An order is

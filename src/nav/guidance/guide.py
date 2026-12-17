@@ -21,15 +21,16 @@ from .track import KNOT_MPS, HelmOrder, Own, TrackConfig, TrackGuide, TrackState
 
 MODULE = "guidance"
 BACKEND = "BACKEND_VEHICLE_CONTROL_AXES"
-# navigation_setpoint is this process's full record (a raw_json rider). The two *_setpoint_*
-# subjects (keelson#316) state the same target in the form any display can read. There is no
-# speed_through_water_setpoint_knots: the speed this process orders is over ground.
+# navigation_setpoint is this process's full record (a raw_json rider). The two
+# <measurement>_setpoint subjects (keelson#316, as merged) state the same target in the form any
+# display can read: this process is the controller holding them, closing the heading loop through
+# the helm axes. Its speed loop is over ground; speed_over_ground_knots_setpoint is not published.
 SUBJECTS = (
     "joystick_x_pct",
     "joystick_y_pct",
     "navigation_setpoint",
-    "heading_setpoint_deg",
-    "course_over_ground_setpoint_deg",
+    "heading_true_north_deg_setpoint",
+    "course_over_ground_deg_setpoint",
 )
 
 # A corridor-share offset stays inside the corridor, never on its edge (keelson#324).
@@ -384,12 +385,15 @@ class Guidance:
             # always steers to a heading; a course is the setpoint too unless the frame is heading.
             stamp = payload["timestamp"]
             out.append(
-                Emit("heading_setpoint_deg", {"timestamp": stamp, "value": order.heading_deg})
+                Emit(
+                    "heading_true_north_deg_setpoint",
+                    {"timestamp": stamp, "value": order.heading_deg},
+                )
             )
             if not heading_frame:
                 out.append(
                     Emit(
-                        "course_over_ground_setpoint_deg",
+                        "course_over_ground_deg_setpoint",
                         {"timestamp": stamp, "value": order.course_deg},
                     )
                 )

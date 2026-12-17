@@ -59,7 +59,7 @@ while it runs. Tested in-process (`tests/test_control.py`) and over an isolated 
 (`tests/test_e2e_control.py`). keelson is pinned to the experimental build `0.6.0.dev12` from PyPI
 (`0.6.0-experimental.12`: dev + #282, #308, #316, #320 and the rest in flight, the build Crowsnest
 pins too); the monorepo build context is gone. `go_to` (keelson#308) and the
-`heading_setpoint_deg` / `course_over_ground_setpoint_deg` subjects (keelson#316) are served since
+`heading_true_north_deg_setpoint` / `course_over_ground_deg_setpoint` subjects (keelson#316, as merged) are served since
 2026-09-28, and `loiter` (keelson#320) the same day; `dynamic_positioning` (#320) is refused
 UNSUPPORTED, since axes guidance has no lateral authority. The Slipway acceptance loiter ran in
 still water, so its make-back is proven only in the unit tests (`test_control.py`). The Slipway acceptance test

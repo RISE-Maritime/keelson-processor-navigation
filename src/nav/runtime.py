@@ -115,7 +115,7 @@ class Processor:
         self.controller = Controller(conf, id_factory) if self.enabled(CONTROL) else None
         self.order = TRACK  # the guidance order in force (navigation_control/v1)
         # The human decision in force has an id this process draws (NavigationState.order_id,
-        # crowsnest-dev#94): a station reads which decision she is carrying out. None: no order taken.
+        # crowsnest-dev#94): the decision she is carrying out. None: no order taken.
         self._new_id = id_factory or (lambda: __import__("uuid").uuid4().hex)
         self._order_id: str | None = None
         self._ordered_by = ""

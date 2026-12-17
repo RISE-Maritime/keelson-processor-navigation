@@ -76,8 +76,9 @@ cd ../SLIPWAY && PYTHONPATH=../keelson-processor-navigation/src:../keelson-proce
   from the shared bus, with `tools/rivo_crossing_fixture.py` (the command is in its docstring).
   A regeneration against an unchanged trajectory must be byte-identical.
 - keelson is an exact published EXPERIMENTAL version pinned in `pyproject.toml` (Ted, 2026-11-25:
-  experimental releases only; now `0.6.0.dev25`, the newest carrying the #316 setpoint subjects,
-  ControlGate and NavigationState.order_id/ordered_by), never the monorepo checkout: that checkout is
+  experimental releases only; now `0.6.0.dev38`, the first carrying GuidanceOrder.Track.repeat
+  (keelson#493), with #316's <measurement>_setpoint subjects as merged and
+  NavigationState.order_id/ordered_by), never the monorepo checkout: that checkout is
   on whatever branch another session left it.
 - ruff, line length 100.
 - The tick never publishes axes. It leaves `Processor.actuation`; `bus/vehicle_control.py` repeats
