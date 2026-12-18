@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import faulthandler
 import logging
+import os
 import sys
 import threading
 import time
@@ -36,6 +37,21 @@ class RpcFailed(RuntimeError):
 #: still until the container was restarted. An exception there would have been printed, so the
 #: thread was waiting somewhere; this is how the next one says where.
 AXES_STALL_S = 2.0
+
+#: Still silent this long after the report: the process exits, and Docker's restart policy brings
+#: it back. A restart is what cleared the stall on 2026-12-18; until then she sat with no helm and
+#: nobody told. ``os._exit``, because a graceful shutdown joins the stuck thread and undeclares on
+#: the session it is stuck in.
+AXES_EXIT_S = 10.0
+#: The exit status of that exit: EX_SOFTWARE.
+STUCK_EXIT_STATUS = 70
+
+
+def _exit_stuck() -> None:
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    sys.stderr.flush()
+    os._exit(STUCK_EXIT_STATUS)
 
 
 class HelmBackend:
@@ -62,6 +78,8 @@ class HelmBackend:
         self._wanted_since: float | None = None
         self.stall_reported = False
         self.stall_s = AXES_STALL_S
+        self.exit_s = AXES_EXIT_S
+        self.on_stuck = _exit_stuck
 
     def start(self) -> None:
         import keelson
@@ -88,7 +106,8 @@ class HelmBackend:
 
     def _watch(self, actuation: Actuation) -> None:
         """Called from the tick: log every thread's stack, once, when the axes should be going
-        out and have not for ``stall_s``. Silence that guidance asked for is not a stall."""
+        out and have not for ``stall_s``, and exit when they are still silent ``exit_s`` later.
+        Silence that guidance asked for is not a stall."""
         now = time.monotonic()
         live = actuation.axes is not None and self.clock() <= actuation.valid_until_ns
         if not live:
@@ -115,6 +134,12 @@ class HelmBackend:
                 names,
             )
             faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        if quiet >= self.stall_s + self.exit_s:
+            logger.critical(
+                "Helm axes silent for %.1f s: exiting so the container restarts with a new session",
+                quiet,
+            )
+            self.on_stuck()
 
     def close(self) -> None:
         self._stop.set()

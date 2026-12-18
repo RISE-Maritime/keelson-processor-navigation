@@ -60,6 +60,7 @@ def test_a_stuck_axis_thread_is_reported_once_with_every_stack(conf, caplog, cap
     session = _Session()
     backend = HelmBackend(session, conf, _World())
     backend.stall_s = 0.2
+    backend.on_stuck = lambda: pytest.fail("exited while the stall was still short")
     backend.start()
     try:
         with caplog.at_level(logging.WARNING, logger="nav.bus.vehicle_control"):
@@ -93,6 +94,25 @@ def test_silence_guidance_asked_for_is_not_a_stall(conf, caplog):
                 time.sleep(0.02)
         assert not backend.stall_reported
         assert not [r for r in caplog.records if "Helm axes silent" in r.getMessage()]
+    finally:
+        session.gate.set()
+        backend.close()
+
+
+def test_a_stall_that_does_not_clear_exits_so_the_container_restarts(conf, caplog):
+    session = _Session()
+    backend = HelmBackend(session, conf, _World())
+    backend.stall_s, backend.exit_s = 0.1, 0.2
+    exits = []
+    backend.on_stuck = lambda: exits.append(time.monotonic())
+    backend.start()
+    try:
+        with caplog.at_level(logging.WARNING, logger="nav.bus.vehicle_control"):
+            _driving(backend, 0.2)
+            assert not exits, "reported, not yet given up on"
+            _driving(backend, 0.3)
+        assert exits
+        assert any("exiting so the container restarts" in r.getMessage() for r in caplog.records)
     finally:
         session.gate.set()
         backend.close()
