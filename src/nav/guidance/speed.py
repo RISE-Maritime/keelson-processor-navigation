@@ -16,11 +16,16 @@ within a tick (Slipway L0) oscillates at a gain of 1 or more, so configuration r
 which no hull is, and the proportional term alone left a steady error: usv-6m planned 10 kn and
 made 6.6. The loop is over ground, so the integral also takes out a current or a wind. It grows only
 while the lever is not pinned in the direction of the error (conditional integration), so an
-unreachable speed does not wind it up, and it is bounded by ``throttle_integral_limit_pct``.
+unreachable speed does not wind it up, and it is bounded by ``throttle_integral_limit_pct``. Nor
+does it grow while she is already closing on the speed fast enough to reach it within
+``CLOSING_HORIZON_S``: coasting down from 25 kn to an order of 5 kn wound it to -19 % and she
+undershot to 3.4 kn (measured on usv-6m, 2026-12-18). A steady error, the case it is for, has no
+closing rate and is integrated.
 """
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 from ..world.route import RoutePlan
@@ -86,6 +91,10 @@ def throttle_pct(cfg: SpeedConfig, target_knots: float, sog_knots: float | None)
 
 # A tick that stalled is not integrated whole: its error is stale and would dump a burst.
 MAX_STEP_S = 0.5
+# Her rate of change of speed is taken across this window, long enough that SOG noise is small.
+RATE_WINDOW_S = 2.0
+# Closing on the target at a rate that reaches it within this, the integral waits.
+CLOSING_HORIZON_S = 10.0
 
 
 class SpeedHold:
@@ -96,11 +105,22 @@ class SpeedHold:
         self.integral_pct = 0.0
         self._last_ns: int | None = None
         self._last_target: float | None = None
+        self._history: deque[tuple[int, float]] = deque()
 
     def reset(self) -> None:
         self.integral_pct = 0.0
         self._last_ns = None
         self._last_target = None
+        self._history.clear()
+
+    def _rate(self, now_ns: int, sog_knots: float) -> float | None:
+        """Knots per second across ``RATE_WINDOW_S``; None until half of it has filled."""
+        self._history.append((now_ns, sog_knots))
+        while len(self._history) > 1 and now_ns - self._history[1][0] >= RATE_WINDOW_S * 1e9:
+            self._history.popleft()
+        t0, v0 = self._history[0]
+        span = (now_ns - t0) / 1e9
+        return (sog_knots - v0) / span if span >= RATE_WINDOW_S / 2 else None
 
     def throttle(self, target_knots: float, sog_knots: float | None, now_ns: int) -> float:
         if target_knots <= 0.0:
@@ -110,6 +130,7 @@ class SpeedHold:
         if sog_knots is None:
             # No speed to close on: feed-forward alone, and the integral waits.
             self._last_ns = None
+            self._history.clear()
             return max(0.0, min(100.0, base + self.integral_pct))
         if (
             self._last_target is not None
@@ -119,11 +140,17 @@ class SpeedHold:
             self.integral_pct = 0.0
         self._last_target = target_knots
         error = target_knots - sog_knots
+        rate = self._rate(now_ns, sog_knots)
         if self._last_ns is not None:
             dt = min(MAX_STEP_S, max(0.0, (now_ns - self._last_ns) / 1e9))
             out = base + self.integral_pct
             pinned = (out >= 100.0 and error > 0.0) or (out <= 0.0 and error < 0.0)
-            if not pinned:
+            # Until her rate is known (just after an order), she may be closing: wait.
+            closing = None if rate is None else rate * (1.0 if error > 0 else -1.0)
+            arriving = closing is None or (
+                closing > 0 and closing * CLOSING_HORIZON_S >= abs(error)
+            )
+            if not pinned and not arriving:
                 limit = self.cfg.throttle_integral_limit_pct
                 self.integral_pct += self.cfg.throttle_ki_pct_per_knot_s * error * dt
                 self.integral_pct = max(-limit, min(limit, self.integral_pct))

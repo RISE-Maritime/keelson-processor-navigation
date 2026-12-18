@@ -13,17 +13,30 @@ CFG = SpeedConfig(full_ahead_sog_knots=FULL)  # the defaults: kp 1, ki 0.5, limi
 TICK_NS = 100_000_000  # 10 Hz, as guidance ticks
 
 
-class Hull:
-    """First order, tau 4 s; through the water 25 kn * lever^1.5, over ground plus a current.
-    Like usv-6m's: 40 % lever makes 6.3 kn, not 40 % of full ahead, so P alone falls short."""
+# usv-6m's lever to speed as her ANS held it, 2026-12-18: 19 % at 5 kn, 60 % at 10, 100 % at 25.
+# Feed-forward is right at 5 kn and 20 % short at 10, which is what P alone could not close.
+LEVER_SPEED = [(0.0, 0.0), (19.0, 5.0), (60.0, 10.0), (100.0, 25.0)]
 
-    def __init__(self, current_knots: float = 0.0):
+
+def speed_at(lever: float) -> float:
+    for (l0, v0), (l1, v1) in zip(LEVER_SPEED, LEVER_SPEED[1:], strict=False):
+        if lever <= l1:
+            return v0 + (v1 - v0) * (lever - l0) / (l1 - l0)
+    return LEVER_SPEED[-1][1]
+
+
+class Hull:
+    """First order (tau 4 s, slower coasting down if asked); over ground plus a current."""
+
+    def __init__(self, current_knots: float = 0.0, coast_tau_s: float = 4.0):
         self.stw = 0.0
         self.current = current_knots
+        self.coast_tau_s = coast_tau_s
 
     def step(self, throttle: float, dt: float = 0.1) -> float:
-        target = FULL * (throttle / 100.0) ** 1.5
-        self.stw += (target - self.stw) * dt / 4.0
+        target = speed_at(throttle)
+        tau = 4.0 if target >= self.stw else self.coast_tau_s
+        self.stw += (target - self.stw) * dt / tau
         return self.sog
 
     @property
@@ -92,3 +105,19 @@ def test_reset_clears_and_a_stalled_tick_is_not_integrated_whole():
     assert hold.integral_pct == pytest.approx(0.5 * 5.0 * 0.5)
     hold.reset()
     assert hold.integral_pct == 0.0
+
+
+@pytest.mark.parametrize("coast_tau_s", [4.0, 10.0])
+def test_coming_down_from_full_ahead_does_not_undershoot(coast_tau_s):
+    """Measured on usv-6m: 25 kn, then an order of 5 kn, undershot to 3.4 kn. Closing on the
+    target is not an error to integrate."""
+    hold, hull = SpeedHold(CFG), Hull(coast_tau_s=coast_tau_s)
+    _, _, now = run(hold, hull, 25.0, 60)
+    hold.reset()  # a new order
+    low, sog = 99.0, hull.sog
+    for _ in range(900):
+        sog = hull.step(hold.throttle(5.0, sog, now))
+        now += TICK_NS
+        low = min(low, sog)
+    assert low > 4.5
+    assert abs(sog - 5.0) < 0.2
