@@ -364,3 +364,29 @@ def test_closing_is_not_held(monkeypatch):
     (disp,) = dispositions(out)
     (resume,) = by("navigation_advice", out)
     assert disp["state"] == "STATE_SUPERSEDED" and resume.payload["kind"] == "KIND_RESUME_TRACK"
+
+
+def test_identical_clauses_are_grouped_naming_every_vessel():
+    from types import SimpleNamespace
+
+    from nav.colreg.advisor import grouped_clauses
+
+    first = next(iter(advisor_mod._SITUATION_WORDS))
+    role = next(iter(advisor_mod._ROLE_WORDS))
+    other = list(advisor_mod._SITUATION_WORDS)[1]
+
+    def enc(name, situation=first):
+        return SimpleNamespace(name=name, situation=situation, role=role, rules=("8",))
+
+    clauses = grouped_clauses(
+        [enc("VIRGO"), enc("ALVSNABBEN 4"), enc("ELSNABBEN"), enc("BORE", other)]
+    )
+    words = advisor_mod._SITUATION_WORDS[first]
+    assert clauses[1] == f"BORE: {advisor_mod._SITUATION_WORDS[other]}, own vessel " + (
+        f"{advisor_mod._ROLE_WORDS[role]} (8)"
+    )
+    assert clauses[0] == (
+        f"3 vessels (ALVSNABBEN 4, ELSNABBEN, VIRGO): {words}, own vessel "
+        f"{advisor_mod._ROLE_WORDS[role]} (8)"
+    )
+    assert len(clauses) == 2

@@ -83,6 +83,28 @@ class AdvisorConfig:
         return base64.b64encode(hashlib.sha256(blob).digest()).decode()
 
 
+def grouped_clauses(encounters) -> list[str]:
+    """One clause per distinct (situation, role, rules), naming every vessel it applies to.
+
+    Read by an operator (NavigationAdvice.rationale): six vessels in the same situation were six
+    identical clauses, ~1,600 characters (Ted, 2026-12-18). Now "6 vessels (A, B, ...): ...".
+    Names sorted; clauses in the order of their first name.
+    """
+    groups: dict[str, list[str]] = {}
+    for e in sorted(encounters, key=lambda e: e.name):
+        clause = (
+            f"{_SITUATION_WORDS[e.situation]}, own vessel {_ROLE_WORDS[e.role]} "
+            f"({', '.join(e.rules) or 'no rule'})"
+        )
+        groups.setdefault(clause, []).append(e.name)
+    return [
+        f"{names[0]}: {clause}"
+        if len(names) == 1
+        else f"{len(names)} vessels ({', '.join(names)}): {clause}"
+        for clause, names in groups.items()
+    ]
+
+
 @dataclass(frozen=True)
 class OwnState:
     kinematics: Kinematics
@@ -638,11 +660,7 @@ class Advisor:
         return Emit("advice_disposition", d.to_payload(), source_id=f"{token}/{advice.advice_id}")
 
     def _why(self, active, m: Manoeuvre, turns) -> str:
-        parts = [
-            f"{e.name}: {_SITUATION_WORDS[e.situation]}, own vessel {_ROLE_WORDS[e.role]} "
-            f"({', '.join(e.rules) or 'no rule'})"
-            for e in sorted(active.values(), key=lambda e: e.name)
-        ]
+        parts = grouped_clauses(active.values())
         side = " or ".join(turns)
         return (
             f"{'; '.join(parts)}. Alterations tried to {side}. {self._describe(m)} {NOT_CONSIDERED}"
