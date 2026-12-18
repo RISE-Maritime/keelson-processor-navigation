@@ -198,5 +198,5 @@ class Conduct:
 def _acting(g: Gates) -> str:
     """Whose conn it steers under: its own (full automation), or the holder's order."""
     if g.conn_held:
-        return f"conn held, {g.authority_note}"
-    return f"carrying out the order of {g.directed_by}, {g.authority_note}"
+        return f"has the Nav conn; {g.authority_note}"
+    return f"carrying out the order of {g.directed_by}; {g.authority_note}"

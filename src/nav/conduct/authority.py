@@ -25,6 +25,11 @@ FULL_AUTONOMOUS = LEVELS[5]
 DANGER = "RISK_DANGER"
 
 
+def level_words(level: str) -> str:
+    """An operator's words for a level: AUTHORITY_LEVEL_REMOTE_CONTROLLED -> "remote controlled"."""
+    return level.removeprefix("AUTHORITY_LEVEL_").replace("_", " ").lower()
+
+
 def rank(level: str) -> int:
     """0 for UNKNOWN and for any name keelson does not define."""
     try:
@@ -57,12 +62,15 @@ class InForce:
 
 def in_force(sample: Sample | None, now_ns: int, max_age_s: float, fixed: str | None) -> InForce:
     """The level to act under now, and why. ``fixed`` comes from configuration and is meant for
-    software-in-the-loop runs with no authority aggregator; it is stated in the note every time."""
+    software-in-the-loop runs with no authority aggregator; it is stated in the note every time.
+
+    The note is read by an operator (NavigationState.reason), so the level is in words, not its enum
+    name (Ted, 2026-12-18)."""
     if fixed is not None:
-        return InForce(fixed, f"authority level fixed by configuration at {fixed}")
+        return InForce(fixed, f"authority set by configuration: {level_words(fixed)}")
     if sample is None:
         return InForce(UNKNOWN, "no operational_authority heard")
     if fresh(sample, now_ns, max_age_s) is None:
         return InForce(UNKNOWN, "operational_authority is stale")
     level = sample.value if sample.value in LEVELS else UNKNOWN
-    return InForce(level, f"operational_authority says {level}")
+    return InForce(level, f"authority: {level_words(level)} (operational_authority)")

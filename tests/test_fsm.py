@@ -19,7 +19,7 @@ GOOD = Gates(
     conn_token="t1",
     conn_self_issued=True,
     may_drive=True,
-    authority_note="authority level fixed by configuration",
+    authority_note="authority set by configuration: remote controlled",
     ownship_fresh=True,
     missing_inputs=(),
     helm="ours",
@@ -200,7 +200,7 @@ def test_an_order_from_the_conn_holder_gets_her_underway_without_the_conn():
     step = c.step(DIRECTED)
     assert step.mode is Mode.UNDERWAY and step.sub_mode is SubMode.TRACK
     assert "carrying out the order of ted@roc1" in step.reason
-    assert "conn held" not in step.reason
+    assert "has the Nav conn" not in step.reason
 
 
 def test_without_an_order_from_the_holder_she_stays_ready():

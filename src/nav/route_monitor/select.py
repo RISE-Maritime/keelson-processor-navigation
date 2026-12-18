@@ -53,7 +53,8 @@ def select(world: WorldSnapshot, now_ns: int, declared_stale_s: float) -> Select
                 voyage,
                 dangling=ref,
             )
-        return _checked(Selection(plan, f"monitoring voyage {voyage.voyage_id}", voyage))
+        # The id is NavigationState.voyage_id already; the reason is for an operator (2026-12-18).
+        return _checked(Selection(plan, "following her voyage", voyage))
 
     paused = sorted(v.voyage_id for v in voyages if v.status == PAUSED)
     if paused:
