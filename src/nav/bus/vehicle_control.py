@@ -14,7 +14,9 @@ Two daemon threads, apart from the tick:
 
 from __future__ import annotations
 
+import faulthandler
 import logging
+import sys
 import threading
 import time
 
@@ -26,6 +28,14 @@ logger = logging.getLogger(__name__)
 
 class RpcFailed(RuntimeError):
     pass
+
+
+#: Guidance has wanted axes on the bus this long and none have gone out: the axis thread is
+#: stuck, and every thread's stack is logged once. On 2026-12-18 her helm went silent while the
+#: tick loop drove on (setpoints at 2 Hz, lever 100 %), nothing in the log, and the vessel sat
+#: still until the container was restarted. An exception there would have been printed, so the
+#: thread was waiting somewhere; this is how the next one says where.
+AXES_STALL_S = 2.0
 
 
 class HelmBackend:
@@ -47,6 +57,11 @@ class HelmBackend:
         self._refused: str | None = None
         self._warned_no_responder = False
         self.axis_puts = 0
+        # Monotonic seconds: the last axis put, and since when guidance has wanted one.
+        self._last_put = time.monotonic()
+        self._wanted_since: float | None = None
+        self.stall_reported = False
+        self.stall_s = AXES_STALL_S
 
     def start(self) -> None:
         import keelson
@@ -69,6 +84,37 @@ class HelmBackend:
                 self._want_release = True
         if actuation.mapping is not None:
             self._wake.set()
+        self._watch(actuation)
+
+    def _watch(self, actuation: Actuation) -> None:
+        """Called from the tick: log every thread's stack, once, when the axes should be going
+        out and have not for ``stall_s``. Silence that guidance asked for is not a stall."""
+        now = time.monotonic()
+        live = actuation.axes is not None and self.clock() <= actuation.valid_until_ns
+        if not live:
+            self._wanted_since = None
+            return
+        if self._wanted_since is None:
+            self._wanted_since = now
+            return
+        quiet = now - max(self._wanted_since, self._last_put)
+        if quiet < self.stall_s:
+            if self.stall_reported:
+                self.stall_reported = False
+                logger.warning("Helm axes are going out again")
+            return
+        if not self.stall_reported:
+            self.stall_reported = True
+            threads = threading.enumerate()
+            names = ", ".join(f"{t.name}=0x{t.ident:016x}" for t in threads if t.ident)
+            logger.error(
+                "Helm axes silent for %.1f s while guidance drives (%d puts so far); "
+                "every thread's stack follows (%s)",
+                quiet,
+                self.axis_puts,
+                names,
+            )
+            faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
 
     def close(self) -> None:
         self._stop.set()
@@ -99,6 +145,7 @@ class HelmBackend:
                             keelson.enclose(msg.SerializeToString(), enclosed_at=now)
                         )
                     self.axis_puts += 1
+                    self._last_put = time.monotonic()
                 except Exception:
                     logger.exception("Failed to publish axes")
             deadline += period

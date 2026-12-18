@@ -199,12 +199,25 @@ def run(session, conf: dict, stop) -> None:
     logger.info("Stopped")
 
 
+def _dump_threads_on_sigusr1() -> None:
+    """``docker kill -s USR1 <container>`` prints every thread's stack to stderr, and the
+    processor carries on. Her helm went silent after a kernel restart with nothing in the log
+    (2026-12-18), and a stack is the only way to see where a quiet thread is waiting."""
+    import faulthandler
+    import signal
+    import sys
+
+    if hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
     from keelson.scaffolding import GracefulShutdown, create_zenoh_config, setup_logging
 
     setup_logging(level=args.log_level)
+    _dump_threads_on_sigusr1()
     try:
         conf = config_mod.load(args)
     except config_mod.ConfigError as exc:
