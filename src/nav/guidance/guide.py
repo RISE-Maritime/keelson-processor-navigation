@@ -16,7 +16,7 @@ from ..outputs import Emit
 from ..route_monitor import geodesy as g
 from .axes import FREE, OURS, Actuation
 from .failsafe import Failsafe
-from .speed import SpeedConfig, target_sog, throttle_pct
+from .speed import SpeedConfig, SpeedHold, target_sog
 from .track import KNOT_MPS, HelmOrder, Own, TrackConfig, TrackGuide, TrackState
 
 MODULE = "guidance"
@@ -84,6 +84,7 @@ class Guidance:
         gd = conf["guidance"]
         self.track = TrackGuide(track_config(conf))
         self.speed = speed_config(conf)
+        self.speed_hold = SpeedHold(self.speed)
         self.failsafe = Failsafe(gd["neutral_burst_s"])
         self._hold_ns = int(gd["command_hold_s"] * 1e9)
         self._setpoint_period_ns = int(1e9 / gd["setpoint_hz"])
@@ -104,6 +105,7 @@ class Guidance:
         the nearest leg, never the leg she left it on."""
         self.goto_arrived = False
         self.loiter = LoiterPhase.TRANSIT
+        self.speed_hold.reset()
         if order.kind is Kind.TRACK and (
             previous.kind is not Kind.TRACK
             or order.resume_from_waypoint_id is not None
@@ -138,6 +140,7 @@ class Guidance:
         """set_settings (keelson#322): the defaults an order that names none falls back to."""
         if default_sog_knots is not None:
             self.speed = replace(self.speed, default_sog_knots=float(default_sog_knots))
+            self.speed_hold.cfg = self.speed
         if goto_radius_m is not None:
             self._goto_radius_m = float(goto_radius_m)
         if loiter_return_knots is not None:
@@ -206,6 +209,7 @@ class Guidance:
             if (order.kind is Kind.HOLD or arrived or drifting) and not avoiding:
                 # Neutral helm and no throttle, published continuously: an ordered hold is still
                 # this process driving, not silence (silence is the failsafe's).
+                self.speed_hold.reset()
                 self.actuation = Actuation((0.0, 0.0), now_ns + self._hold_ns, install)
                 if arrived:
                     why = (
@@ -283,7 +287,7 @@ class Guidance:
                 if order.speed_factor is not None and order.kind is Kind.TRACK:
                     sog = sog * order.speed_factor
                     why = f"{why}, trimmed {(order.speed_factor - 1) * 100:+g} % (keelson#324)"
-            throttle = throttle_pct(self.speed, sog, own.sog_knots)
+            throttle = self.speed_hold.throttle(sog, own.sog_knots, now_ns)
             self.actuation = Actuation(
                 (helm_order.steering_pct, throttle), now_ns + self._hold_ns, install
             )
@@ -309,6 +313,7 @@ class Guidance:
         if self._driving:
             self._driving = False
             self._next_setpoint_ns = None
+            self.speed_hold.reset()
             self.failsafe.start(now_ns)
         if self.failsafe.active(now_ns):
             self.actuation = Actuation(
@@ -353,6 +358,7 @@ class Guidance:
         actuation: dict = {
             "steering_pct": order.steering_pct if order else 0.0,
             "throttle_pct": throttle,
+            "throttle_integral_pct": self.speed_hold.integral_pct,
         }
         payload: dict = {
             "timestamp": rfc3339(now_ns),

@@ -137,6 +137,8 @@ guidance:
   arrival_slowdown_m: 300
   restricted_visibility_factor: 0.5
   throttle_kp_pct_per_knot: 1      # kp * full_ahead_sog_knots / 100 must stay below 1
+  throttle_ki_pct_per_knot_s: 0.5  # integral: holds speed over ground against hull, current, wind
+  throttle_integral_limit_pct: 60  # the integral's bound, either way
   predict_s: 5                     # cross-track error is taken this far ahead
   lookahead_s: 20                  # line of sight: max(min_lookahead_m, SOG * lookahead_s)
   min_lookahead_m: 100

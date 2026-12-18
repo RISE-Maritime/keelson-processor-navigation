@@ -11,6 +11,12 @@ Throttle is feed-forward on the hull's full-ahead speed plus a proportional corr
 stopping by reversing the shaft is a manoeuvre, not speed keeping. The correction's loop gain is
 ``throttle_kp_pct_per_knot * full_ahead_sog_knots / 100``; a hull whose speed follows the throttle
 within a tick (Slipway L0) oscillates at a gain of 1 or more, so configuration refuses that.
+
+``SpeedHold`` adds an integral term (2026-12-18). Feed-forward assumes speed is linear in throttle,
+which no hull is, and the proportional term alone left a steady error: usv-6m planned 10 kn and
+made 6.6. The loop is over ground, so the integral also takes out a current or a wind. It grows only
+while the lever is not pinned in the direction of the error (conditional integration), so an
+unreachable speed does not wind it up, and it is bounded by ``throttle_integral_limit_pct``.
 """
 
 from __future__ import annotations
@@ -28,6 +34,8 @@ class SpeedConfig:
     arrival_slowdown_m: float = 300.0
     restricted_visibility_factor: float = 0.5
     throttle_kp_pct_per_knot: float = 1.0
+    throttle_ki_pct_per_knot_s: float = 0.5
+    throttle_integral_limit_pct: float = 60.0
 
 
 def target_sog(
@@ -74,3 +82,50 @@ def throttle_pct(cfg: SpeedConfig, target_knots: float, sog_knots: float | None)
     if target_knots <= 0.0:
         return 0.0
     return max(0.0, min(100.0, feed_forward + correction))
+
+
+# A tick that stalled is not integrated whole: its error is stale and would dump a burst.
+MAX_STEP_S = 0.5
+
+
+class SpeedHold:
+    """The speed loop's state: feed-forward and P from ``throttle_pct``, plus a bounded integral."""
+
+    def __init__(self, cfg: SpeedConfig):
+        self.cfg = cfg
+        self.integral_pct = 0.0
+        self._last_ns: int | None = None
+        self._last_target: float | None = None
+
+    def reset(self) -> None:
+        self.integral_pct = 0.0
+        self._last_ns = None
+        self._last_target = None
+
+    def throttle(self, target_knots: float, sog_knots: float | None, now_ns: int) -> float:
+        if target_knots <= 0.0:
+            self.reset()
+            return 0.0
+        base = throttle_pct(self.cfg, target_knots, sog_knots)
+        if sog_knots is None:
+            # No speed to close on: feed-forward alone, and the integral waits.
+            self._last_ns = None
+            return max(0.0, min(100.0, base + self.integral_pct))
+        if (
+            self._last_target is not None
+            and abs(target_knots - self._last_target) > self.cfg.full_ahead_sog_knots / 4.0
+        ):
+            # A large change of speed starts from feed-forward, not from the old speed's trim.
+            self.integral_pct = 0.0
+        self._last_target = target_knots
+        error = target_knots - sog_knots
+        if self._last_ns is not None:
+            dt = min(MAX_STEP_S, max(0.0, (now_ns - self._last_ns) / 1e9))
+            out = base + self.integral_pct
+            pinned = (out >= 100.0 and error > 0.0) or (out <= 0.0 and error < 0.0)
+            if not pinned:
+                limit = self.cfg.throttle_integral_limit_pct
+                self.integral_pct += self.cfg.throttle_ki_pct_per_knot_s * error * dt
+                self.integral_pct = max(-limit, min(limit, self.integral_pct))
+        self._last_ns = now_ns
+        return max(0.0, min(100.0, base + self.integral_pct))

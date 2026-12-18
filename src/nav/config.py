@@ -137,6 +137,8 @@ GUIDANCE_DEFAULTS = {
     "arrival_slowdown_m": 300.0,
     "restricted_visibility_factor": 0.5,
     "throttle_kp_pct_per_knot": 1.0,
+    "throttle_ki_pct_per_knot_s": 0.5,
+    "throttle_integral_limit_pct": 60.0,
     "predict_s": 5.0,
     "lookahead_s": 20.0,
     "min_lookahead_m": 100.0,
@@ -339,7 +341,8 @@ def _validate_guidance(conf: dict) -> None:
     if not _positive(gd["publish_hz"]) or not 10 <= gd["publish_hz"] <= 20:
         raise ConfigError("guidance.publish_hz must be 10-20: vehicle_control/v1 requires it")
     for key in sorted(
-        set(GUIDANCE_DEFAULTS) - {"backend", "responder_id", "full_ahead_sog_knots"}
+        set(GUIDANCE_DEFAULTS)
+        - {"backend", "responder_id", "full_ahead_sog_knots", "throttle_ki_pct_per_knot_s"}
     ):
         if not _positive(gd[key]):
             raise ConfigError(f"guidance.{key} must be a positive number")
@@ -365,6 +368,11 @@ def _validate_guidance(conf: dict) -> None:
                 "guidance.throttle_kp_pct_per_knot * full_ahead_sog_knots / 100 must be below 1: "
                 "a speed loop at gain 1 oscillates on a hull without inertia"
             )
+        ki = gd["throttle_ki_pct_per_knot_s"]
+        if not (_positive(ki) or ki == 0):  # 0 turns the integral off
+            raise ConfigError("guidance.throttle_ki_pct_per_knot_s must not be negative")
+        if gd["throttle_integral_limit_pct"] > 100:
+            raise ConfigError("guidance.throttle_integral_limit_pct must be in (0, 100]")
 
 
 def _validate_decision_log(conf: dict) -> None:

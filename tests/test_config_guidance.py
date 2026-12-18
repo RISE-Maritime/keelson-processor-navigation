@@ -38,6 +38,9 @@ def test_a_complete_guidance_config_is_valid(gconf):
         (lambda c: c["guidance"].update(command_hold_s=0.1), "two axis publications"),
         (lambda c: c["guidance"].update(bogus=1), "unknown guidance"),
         (lambda c: c["guidance"].update(throttle_kp_pct_per_knot=5.0), "must be below 1"),
+        (lambda c: c["guidance"].update(throttle_ki_pct_per_knot_s=-0.1), "must not be negative"),
+        (lambda c: c["guidance"].update(throttle_integral_limit_pct=0), "positive"),
+        (lambda c: c["guidance"].update(throttle_integral_limit_pct=120), r"\(0, 100\]"),
         (
             lambda c: c["modules"].update(conduct=False, decision_log=False),
             "needs module 'conduct'",

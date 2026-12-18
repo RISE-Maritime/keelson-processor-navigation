@@ -58,6 +58,9 @@ message NavigationSetpoint {
     float steering_pct = 1;           // [-100, 100], positive is starboard
     float throttle_pct = 2;           // [-100, 100], positive is ahead
     optional float heading_deg = 3;   // the heading the steering order aims for
+    // The speed loop's integral term inside throttle_pct: what it adds to feed-forward and P to
+    // hold speed over ground against the hull, a current or a wind.
+    optional float throttle_integral_pct = 4;
   }
 
   google.protobuf.Timestamp timestamp = 1;
