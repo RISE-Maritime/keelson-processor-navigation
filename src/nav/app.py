@@ -12,7 +12,11 @@ from . import config as config_mod
 
 logger = logging.getLogger(__name__)
 
-_MAX_CACHED_PUBLISHERS = 16
+#: Encounter, advice and disposition keys carry ids, so the set grows over a run and the cache
+#: is bounded. At 16 it was smaller than one tick's keys: with eighteen colreg encounters in
+#: GOT-DEMO every publisher was declared and undeclared again every tick, ~20 a second for
+#: hours, on the session her helm axes share (2026-12-18).
+_MAX_CACHED_PUBLISHERS = 512
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
