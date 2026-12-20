@@ -17,6 +17,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY --chmod=555 ./bin/* /usr/local/bin/
 
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+# conduct.state_file's directory: a volume mounted here takes this owner, so app can write it.
+RUN mkdir /state && chown app /state
 USER app
 
 ENTRYPOINT ["navigation"]
