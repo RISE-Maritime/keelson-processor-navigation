@@ -19,6 +19,7 @@ from .colreg.advisor import SUBJECTS as COLREG_SUBJECTS
 from .colreg.advisor import Advisor, OwnState, advisor_config
 from .colreg.records import DispositionRecord
 from .conduct import functions as functions_mod
+from .conduct import persist
 from .conduct.authority import UNKNOWN, InForce, in_force, may_auto_accept, may_drive
 from .conduct.fsm import Conduct, Gates
 from .conduct.lease import LeaseBook, LeaseClient, LeaseConfig, is_navigation_process
@@ -77,7 +78,14 @@ class Output:
 
 
 class Processor:
-    def __init__(self, conf: dict, world: World | None = None, id_factory=None, token_factory=None):
+    def __init__(
+        self,
+        conf: dict,
+        world: World | None = None,
+        id_factory=None,
+        token_factory=None,
+        store=None,
+    ):
         self.conf = conf
         self.world = world or World()
         self._state_period_ns = int(1e9 / conf["state_hz"])
@@ -149,6 +157,24 @@ class Processor:
         self._orders_taken = 0
         self._attended_ns: int | None = None
         self._started_ns: int | None = None  # the first tick: default_holder's startup grace counts from it
+        # conduct.on_restart (Ted, 2026-12-19): ``store`` keeps the order across a restart
+        # (load/save of a persist.encode dict). Until the startup grace has passed, what to do
+        # with it is pending, and nothing is written: the record is the last run's until used.
+        self._store = store
+        self._kept: persist.Kept | None = None
+        self._kept_error: str | None = None
+        if store is not None:
+            doc = store.load()
+            if doc is not None:
+                try:
+                    self._kept = persist.decode(doc)
+                except (ValueError, TypeError) as exc:
+                    self._kept_error = str(exc)
+        self._restart_pending = True
+        self._restart_note: str | None = None
+        self._restart_note_until_ns = 0
+        self._written: dict | None = None
+        self._written_ns: int | None = None
 
     def enabled(self, module: str) -> bool:
         return bool(self.conf["modules"].get(module))
@@ -262,6 +288,7 @@ class Processor:
                 ]
         if self.enabled("conduct"):
             outputs += self._conduct_step(snapshot, now_ns)
+            self._keep(now_ns)
             if self._next_state_ns is None or now_ns >= self._next_state_ns:
                 outputs.append(
                     Output("conduct", "navigation_state", self._state(now_ns).to_payload())
@@ -530,6 +557,8 @@ class Processor:
             self._started_ns = now_ns
         # Until a holder's heartbeat could have arrived, a conn that looks free is only unheard.
         settled = now_ns - self._started_ns >= int(cd["startup_grace_s"] * 1e9)
+        if self._restart_pending and settled:
+            self._restarted(now_ns, own)
         if default:
             # Held before the machine steps, so a conn that comes back to it -- released, or lapsed
             # -- is already its own when the machine asks, and the order in force goes on.
@@ -695,6 +724,99 @@ class Processor:
                     # silent, by the same path as the end of a voyage.
                     self.guidance.release_helm()
         return out
+
+    def _restarted(self, now_ns: int, own) -> None:
+        """conduct.on_restart, once, when the startup grace has passed: by then a station's
+        heartbeat and the selected voyage have been heard. Standby waits for her position."""
+        cd = self.conf["conduct"]
+        policy, kept = cd["on_restart"], self._kept
+        voyage = self.selection.voyage
+        voyage_id = voyage.voyage_id if voyage is not None else None
+        why = None
+        if kept is None:
+            # Nothing kept is a first start, whatever the policy. A record it cannot read is said,
+            # and is not guessed at.
+            why = f"the kept order cannot be read: {self._kept_error}" if self._kept_error else None
+            policy = "stop"
+        elif policy == "resume":
+            if now_ns - kept.alive_ns > int(cd["resume_max_age_s"] * 1e9):
+                age = (now_ns - kept.alive_ns) / 1e9
+                why, policy = f"the kept order is {age:.0f} s old", "standby"
+            elif kept.voyage_id != voyage_id:
+                why = f"voyage {kept.voyage_id} is no longer the one selected"
+                policy = "standby"
+        if policy == "standby" and own is None:
+            return  # her position is not known yet: hold it once it is
+        self._restart_pending = False
+        source = config_mod.module_source_id(self.conf, "conduct")
+        if policy == "stop":
+            if kept is None and why is None:
+                return  # nothing was lost: a first start, or a process that keeps nothing
+            note = f"restarted: no order (on_restart {cd['on_restart']}"
+            note += f"; {why})" if why else ")"
+        elif policy == "resume":
+            order = kept.resumable()
+            self._take_order(order, voyage_id, kept.ordered_by)
+            self._carried_for_holder(now_ns, voyage_id)
+            note = f"restarted: order {order.describe()} resumed"
+        else:
+            radius = cd["unattended_hold_radius_m"]
+            hold = GuidanceOrder(
+                Kind.LOITER, None, None, None, (own.lat, own.lon), radius_m=radius
+            )
+            self._take_order(hold, voyage_id, config_mod.controller_id(self.conf))
+            self._carried_for_holder(now_ns, voyage_id)
+            note = f"restarted: standing by (loiter {radius:g} m)"
+            if why:
+                note += f"; {why}"
+        self._restart_note = note
+        self._restart_note_until_ns = now_ns + int(60e9)
+        self._next_state_ns = None
+        self._decide(now_ns, "KIND_GUIDANCE_ORDER", source, note)
+
+    def _carried_for_holder(self, now_ns: int, voyage_id: str | None) -> None:
+        """A station holding the conn across the restart: the order goes on under its conn, as on
+        a handover, rather than waiting for it to order her again."""
+        h = self.lease_book.holder(now_ns)
+        if h is None or h.controller_id == self.lease.cfg.controller_id:
+            return
+        if is_navigation_process(h.controller_id):
+            return
+        self._holder_orders += 1
+        self._directed_voyage = voyage_id
+
+    def _keep(self, now_ns: int) -> None:
+        """Write the order in force for a later restart: when it changes, and every few seconds so
+        its age says how long ago the process was last alive."""
+        if self._store is None or self._restart_pending:
+            return
+        voyage = self.selection.voyage
+        making_for = None
+        if self.order.kind is Kind.TRACK and self.guidance is not None:
+            state = self.guidance.state
+            if state is not None:
+                making_for = state.to_waypoint_id
+            elif self._written is not None:
+                making_for = self._written.get("making_for")
+        holder = self.lease_book.holder(now_ns)
+        doc = persist.encode(
+            persist.Kept(
+                order=self.order,
+                voyage_id=voyage.voyage_id if voyage is not None else None,
+                ordered_by=self._ordered_by,
+                making_for=making_for,
+                conn_holder=holder.controller_id if holder is not None else None,
+                alive_ns=now_ns,
+            )
+        )
+        same = self._written is not None and {**doc, "alive_ns": 0} == {
+            **self._written,
+            "alive_ns": 0,
+        }
+        if same and now_ns - self._written_ns < int(5e9):
+            return
+        self._store.save(doc)
+        self._written, self._written_ns = doc, now_ns
 
     def _seized_by(self, now_ns: int) -> str | None:
         """The station whose live lease took the conn from this process, or None for a lapse, a
@@ -987,7 +1109,11 @@ class Processor:
             timestamp=rfc3339(now_ns),
             mode=self.conduct.mode,
             sub_mode=self.conduct.sub_mode,
-            reason=self.conduct.reason,
+            reason=(
+                f"{self._restart_note}; {self.conduct.reason}"
+                if self._restart_note is not None and now_ns < self._restart_note_until_ns
+                else self.conduct.reason
+            ),
             voyage_id=sel.voyage.voyage_id if sel.voyage and plan is not None else None,
             route_ref=RouteRef(plan.route_id, plan.edition) if plan is not None else None,
             current_leg_from_waypoint_id=leg_from if plan is not None else None,

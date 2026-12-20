@@ -100,7 +100,17 @@ def run(session, conf: dict, stop) -> None:
 
     realm, entity_id = conf["realm"], conf["entity_id"]
     codec = Codec(conf["codec"])
-    processor = Processor(conf)
+    state_file = conf["conduct"]["state_file"]
+    if state_file:
+        from .state_file import StateFile
+
+        store = StateFile(state_file)
+        logger.info(
+            "conduct state kept in %s; on restart: %s", state_file, conf["conduct"]["on_restart"]
+        )
+    else:
+        store = None
+    processor = Processor(conf, store=store)
 
     def key(subject: str, source_id: str, target_id: str | None = None) -> str:
         return keelson.construct_pubsub_key(realm, entity_id, subject, source_id, target_id)

@@ -114,6 +114,14 @@ CONDUCT_DEFAULTS = {
     # just started has heard no lease yet, so every conn looks free; taking it at once stole a ROC's
     # live conn on each ANS restart (measured 2026-11-25). Longer than the holders' heartbeat (10 s).
     "startup_grace_s": 12.0,
+    # What a restarted process does with the order it was carrying out (Ted, 2026-12-19), kept in
+    # state_file across the restart. resume: the same order, from the waypoint she was making for,
+    # if it is no older than resume_max_age_s and for the voyage still selected -- else standby.
+    # standby: hold position, a loiter within unattended_hold_radius_m of where she is. stop: no
+    # order; she waits for one. Without a state_file every start is a first start: none applies.
+    "on_restart": "stop",
+    "state_file": None,
+    "resume_max_age_s": 120.0,
     "authority_source": None,
     "authority_max_age_s": 10.0,
     "fixed_authority_level": None,
@@ -204,6 +212,9 @@ _MERGED_SECTIONS = (
     "decision_log",
     "control",
 )
+
+
+ON_RESTART = ("resume", "standby", "stop")
 
 
 class ConfigError(ValueError):
@@ -297,6 +308,14 @@ def _validate_conduct(conf: dict) -> None:
             raise ConfigError(f"conduct.{key} must be true or false")
     if not _non_negative(cd["unattended_hold_s"]):
         raise ConfigError("conduct.unattended_hold_s must be a number of seconds, 0 for never")
+    if cd["on_restart"] not in ON_RESTART:
+        raise ConfigError(f"conduct.on_restart must be one of {list(ON_RESTART)}")
+    if cd["state_file"] is not None and (
+        not isinstance(cd["state_file"], str) or not cd["state_file"]
+    ):
+        raise ConfigError("conduct.state_file must be a file path or unset")
+    if not _positive(cd["resume_max_age_s"]):
+        raise ConfigError("conduct.resume_max_age_s must be a positive number of seconds")
     if not _non_negative(cd["startup_grace_s"]):
         raise ConfigError("conduct.startup_grace_s must be a number of seconds")
     if not _positive(cd["unattended_hold_radius_m"]):

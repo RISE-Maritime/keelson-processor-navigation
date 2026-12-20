@@ -228,6 +228,10 @@ and never lets go of a free one:
 - the operator releasing the conn, or letting it lapse, hands her **back with that order still in
   force**: the conn is taken again in the same tick, so she does not fall back. Pulling the lease no
   longer stops her; stopping her is an order (hold, loiter, crash stop) or the E-stop;
+- a station **taking** the conn from it with a lease of its own, without asking, is treated as one
+  granted it on request: the order goes on under the station's conn (logged "conn taken by …
+  without a request"). Crowsnest did exactly that a second after releasing, and she stopped
+  (2026-12-19). Another navigation process taking it is still a loss;
 - after a FALLBACK (a station took the helm, inputs went stale) **any** new order re-arms it, and
   arrival ends the voyage without releasing the conn;
 - **just started**, it waits `startup_grace_s` (12 s, longer than a holder's 10 s heartbeat) before
@@ -237,6 +241,21 @@ and never lets go of a free one:
   never) while under way, it holds position: a `loiter` within `unattended_hold_radius_m` of where
   she is, logged as `KIND_GUIDANCE_ORDER` "unattended for … holding position". DP would hold the
   heading too, but guidance has no lateral authority; `hold` is neutral drift.
+
+**On restart** (`conduct.on_restart`, Ted 2026-12-19). With `conduct.state_file` set, the order in
+force -- with the waypoint she was making for, the voyage and who gave it -- is written there when
+it changes and every 5 s (tmp file, then rename). A restarted process reads it, waits out
+`startup_grace_s` so a station's heartbeat and the voyage are heard, and then:
+- `resume` takes the same order again, a track order from the waypoint she was making for (a direct
+  leg from where she is). Under a station's live conn the order is carried out for that station, as
+  on a handover. A record older than `resume_max_age_s` (120 s), or for a voyage no longer
+  selected, is not resumed: she stands by instead;
+- `standby` holds her where she is: a `loiter` within `unattended_hold_radius_m`;
+- `stop` (the default) takes no order, as before.
+
+Each is said in `navigation_state.reason` for a minute -- "restarted: order … resumed",
+"restarted: standing by (loiter 50 m)", "restarted: no order (on_restart stop)" -- and logged as
+`KIND_GUIDANCE_ORDER`. Without a state file, or with none written yet, every start is a first start.
 
 **Instructors** (`control.instructors`, simulation only). An exercise instructor -- Slipway's station
 -- may order it at any time, **even while an operator holds the conn**. The order is carried out
