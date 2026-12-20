@@ -557,7 +557,11 @@ class Processor:
             self._started_ns = now_ns
         # Until a holder's heartbeat could have arrived, a conn that looks free is only unheard.
         settled = now_ns - self._started_ns >= int(cd["startup_grace_s"] * 1e9)
-        if self._restart_pending and settled:
+        # It held the conn itself until a moment ago (its kept record says so, within a lease TTL):
+        # no station held it then, so there is no station's heartbeat to wait for. Waiting the
+        # grace out left her stopped for 12 s on every restart (2026-12-19).
+        own_conn = self._held_before_restart(now_ns)
+        if self._restart_pending and (settled or (own_conn and self._kept_voyage_heard())):
             self._restarted(now_ns, own)
         if default:
             # Held before the machine steps, so a conn that comes back to it -- released, or lapsed
@@ -565,7 +569,9 @@ class Processor:
             out += self._lease_step(
                 now_ns,
                 want=self.guidance is not None,
-                may_take=settled and may_drive(self.authority.level) and helm in ("free", "ours"),
+                may_take=(settled or own_conn)
+                and may_drive(self.authority.level)
+                and helm in ("free", "ours"),
                 yield_to=yield_to,
                 default=True,
             )
@@ -773,6 +779,19 @@ class Processor:
         self._restart_note_until_ns = now_ns + int(60e9)
         self._next_state_ns = None
         self._decide(now_ns, "KIND_GUIDANCE_ORDER", source, note)
+
+    def _held_before_restart(self, now_ns: int) -> bool:
+        kept = self._kept
+        return (
+            kept is not None
+            and kept.conn_holder == self.lease.cfg.controller_id
+            and now_ns - kept.alive_ns <= int(self.conf["conduct"]["lease_ttl_s"] * 1e9)
+        )
+
+    def _kept_voyage_heard(self) -> bool:
+        """The voyage its kept order was for is the one selected: it can be resumed now."""
+        voyage = self.selection.voyage
+        return (voyage.voyage_id if voyage is not None else None) == self._kept.voyage_id
 
     def _carried_for_holder(self, now_ns: int, voyage_id: str | None) -> None:
         """A station holding the conn across the restart: the order goes on under its conn, as on

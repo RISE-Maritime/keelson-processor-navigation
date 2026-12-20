@@ -161,6 +161,7 @@ def test_a_record_it_cannot_read_resumes_nothing(default_conf):
 
 def test_the_record_is_not_overwritten_before_it_is_used(default_conf):
     rig, store = _sailing_kept(default_conf, "resume", grace_s=12.0)
+    store.doc["conn_holder"] = OPERATOR  # a station held it: the grace is waited out
     kept = dict(store.doc)
     _restart(rig, store, seconds=5.0)
     assert store.doc == kept, "the new process wrote over the order it has yet to resume"
@@ -194,3 +195,19 @@ def test_the_state_file_survives_a_bad_write_and_reads_nothing_it_cannot(tmp_pat
     assert f.load() == {"version": 1, "x": 1}
     f.path.write_text("{half a rec")
     assert f.load() is None
+
+
+def test_holding_the_conn_itself_before_the_restart_it_takes_it_back_at_once(default_conf):
+    rig, store = _sailing_kept(default_conf, "resume", grace_s=12.0)
+    assert store.doc["conn_holder"] == test_control.ME
+    _restart(rig, store, seconds=1.0)
+    assert rig.p.conn_held, "it held the conn a moment ago: no station's heartbeat to wait for"
+    assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+    assert rig.p.order.resume_from_waypoint_id == "wp2"
+
+
+def test_a_station_holding_before_the_restart_still_gets_the_grace(default_conf):
+    rig, store = _sailing_kept(default_conf, "resume", grace_s=12.0)
+    store.doc["conn_holder"] = OPERATOR
+    _restart(rig, store, seconds=5.0)
+    assert not rig.p.conn_held, "took the conn before the station's heartbeat could arrive"
