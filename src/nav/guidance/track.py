@@ -10,6 +10,12 @@ The course is line-of-sight: the leg bearing, turned back towards the track by
 (keelson-processor-autopilot dead-reckons before its cross-track PID for the same reason). The
 intercept is capped, so a vessel far off track returns at a fixed angle instead of a right angle.
 
+Rejoining at a named waypoint after the first (``resume_from_waypoint_id``, which is what
+Crowsnest's Skip WP sends) is a **direct leg from where the order finds her** to that waypoint, as
+an ECDIS's "go to waypoint" is. Held on the leg that arrives there instead, line-of-sight steered
+her for that leg's line, and could turn her the long way round -- starboard for a mark on her port
+bow (2026-12-20).
+
 The helm order is a PD on heading, damped by measured yaw rate as Slipway's autopilot.py does, so a
 leg change's step in setpoint gives no derivative kick. Positive is starboard, as keelson's
 ``joystick_x_pct`` and Slipway's steering demand both define it. The damping's loop gain is
@@ -76,6 +82,14 @@ class HelmOrder:
     steering_pct: float
 
 
+@dataclass(frozen=True)
+class Position:
+    """Where a direct leg starts: a point that is not a waypoint."""
+
+    lat: float
+    lon: float
+
+
 class TrackGuide:
     def __init__(self, cfg: TrackConfig | None = None):
         self.cfg = cfg or TrackConfig()
@@ -88,6 +102,10 @@ class TrackGuide:
         #: Rejoined at a named waypoint: steer for it until it is reached, rather than re-acquire
         #: the nearest leg ahead -- which, from the end of a route, is the last leg again.
         self._held = False
+        #: A rejoin at a later waypoint sails a direct leg there. Its start is where the next
+        #: ``follow`` finds her (pending until then), and it ends at the waypoint's wheel-over.
+        self._direct_pending = False
+        self._direct: Position | None = None
 
     def follow(self, plan: RoutePlan, own: Own) -> TrackState:
         wps = plan.waypoints
@@ -96,6 +114,12 @@ class TrackGuide:
             keep = self._to_id if self._route and self._route[0] == plan.route_id else None
             self.reset()
             self._route, self._to_id = (plan.route_id, plan.edition), keep
+        if self._direct_pending:
+            self._direct, self._direct_pending = Position(own.lat, own.lon), False
+
+        def start(to: int):
+            # The direct leg while it is held; the route's own leg otherwise.
+            return self._direct if self._held and self._direct is not None else wps[to - 1]
 
         to = plan.index_of(self._to_id) if self._to_id is not None else None
         if to is None or to < 1:
@@ -105,14 +129,14 @@ class TrackGuide:
             to = self._reacquire_forward(plan, to - 1, own) + 1
 
         while not self._arrived:
-            a, b = wps[to - 1], wps[to]
+            a, b = start(to), wps[to]
             length = g.haversine_m(a.lat, a.lon, b.lat, b.lon)
             along = g.along_track_m(a.lat, a.lon, b.lat, b.lon, own.lat, own.lon)
             if to == last and plan.circuit:
                 # The closing waypoint is the first again: turn onto the first leg at its
                 # wheel-over, as at any other mark, and never arrive.
                 if along >= length - self._closing_wheel_over_m(plan):
-                    to, self._held = 1, False
+                    to, self._held, self._direct = 1, False, None
                 break
             if to == last:
                 capture = self._capture_m(plan, to)
@@ -122,14 +146,15 @@ class TrackGuide:
                 ):
                     self._arrived = True
                 break
-            if along >= length - self.wheel_over_m(plan, to):
+            if along >= length - self.wheel_over_m(plan, to, inbound_from=a):
                 to += 1
-                self._held = False  # the rejoined mark is reached: on as usual from here
+                # The rejoined mark is reached: on as usual from here.
+                self._held, self._direct = False, None
                 continue
             break
         self._to_id = wps[to].id
 
-        a, b = wps[to - 1], wps[to]
+        a, b = start(to), wps[to]
         plat, plon = self._predicted(own)
         remaining = sum(
             g.haversine_m(wps[i].lat, wps[i].lon, wps[i + 1].lat, wps[i + 1].lon)
@@ -137,7 +162,7 @@ class TrackGuide:
         )
         return TrackState(
             leg_index=to - 1,
-            from_waypoint_id=a.id,
+            from_waypoint_id=wps[to - 1].id,
             to_waypoint_id=b.id,
             leg_bearing_deg=g.bearing_deg(a.lat, a.lon, b.lat, b.lon),
             xte_m=g.cross_track_m(a.lat, a.lon, b.lat, b.lon, plat, plon),
@@ -145,10 +170,11 @@ class TrackGuide:
             arrived=self._arrived,
         )
 
-    def wheel_over_m(self, plan: RoutePlan, i: int) -> float:
-        """Distance before waypoint ``i`` at which guidance turns onto the next leg."""
+    def wheel_over_m(self, plan: RoutePlan, i: int, inbound_from=None) -> float:
+        """Distance before waypoint ``i`` at which guidance turns onto the next leg. The inbound
+        leg comes from ``inbound_from`` when given (a direct leg), else from waypoint ``i - 1``."""
         wps = plan.waypoints
-        a, b, c = wps[i - 1], wps[i], wps[i + 1]
+        a, b, c = inbound_from if inbound_from is not None else wps[i - 1], wps[i], wps[i + 1]
         leg_in = g.haversine_m(a.lat, a.lon, b.lat, b.lon)
         authored = b.wheel_over_distance_m
         if authored is not None and authored >= 0:
@@ -158,7 +184,10 @@ class TrackGuide:
         delta = abs(wrap180(leg_out_bearing - leg_in_bearing))
         radius = plan.radius_m(i)
         radius = radius if radius is not None and radius > 0 else self.cfg.default_turn_radius_m
-        return min(radius * math.tan(math.radians(min(delta, 170.0)) / 2.0), 0.5 * leg_in)
+        # Half the inbound leg, so its turn in and this turn out never overlap. A direct leg
+        # starts where she already is, with no turn of the route's at its start: all of it.
+        cap = leg_in if inbound_from is not None else 0.5 * leg_in
+        return min(radius * math.tan(math.radians(min(delta, 170.0)) / 2.0), cap)
 
     def course(self, state: TrackState, own: Own, offset_m: float = 0.0) -> float:
         """Line-of-sight course back onto the leg -- or onto a line parallel to it, ``offset_m``
@@ -175,9 +204,10 @@ class TrackGuide:
         return self._arrived
 
     def rejoin(self, plan: RoutePlan | None, waypoint_id: str | None) -> None:
-        """Return to the track after an off-track order. At ``waypoint_id``: steer for it, on the
-        leg that arrives there (the first leg for the first waypoint). Without one: forget the leg,
-        so the next ``follow`` acquires the nearest, not the one she left the track on."""
+        """Return to the track after an off-track order. At ``waypoint_id``: steer straight for
+        it, on a direct leg from where the next ``follow`` finds her -- or, for the first waypoint,
+        on the first leg, which is how a voyage or another lap starts. Without one: forget the
+        leg, so the next ``follow`` acquires the nearest, not the one she left the track on."""
         self.reset()
         if plan is None or waypoint_id is None:
             return
@@ -187,6 +217,7 @@ class TrackGuide:
         self._route = (plan.route_id, plan.edition)
         self._to_id = plan.waypoints[max(i, 1)].id
         self._held = True
+        self._direct_pending = i >= 1
 
     def helm_heading(self, heading_deg: float, own: Own) -> HelmOrder:
         """The order for a heading, with no drift correction: an ordered heading is where she

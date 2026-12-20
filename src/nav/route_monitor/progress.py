@@ -57,19 +57,26 @@ class ProgressTracker:
         #: Rejoined at a named waypoint: keep that leg until it is sailed, rather than re-acquire
         #: the nearest one ahead -- which, from the end of a route, is the last leg again.
         self._held = False
+        #: A rejoin at a later waypoint is judged on the direct leg guidance steers
+        #: (`TrackGuide.rejoin`): from where the next update finds her, until it is sailed.
+        self._direct_pending = False
+        self._direct: tuple[float, float] | None = None
 
     def reset(self) -> None:
         self._route_id, self._from_id, self._arrived, self._held = None, None, False, False
+        self._direct_pending, self._direct = False, None
 
     def rejoin(self, plan: RoutePlan, waypoint_id: str) -> bool:
-        """Sail on from ``waypoint_id``: the leg that arrives there (the first leg for the first
-        waypoint), as guidance steers it (`TrackGuide.rejoin`). False when it is not on the plan."""
+        """Sail on from ``waypoint_id``: a direct leg there from where the next update finds her
+        (the first leg for the first waypoint), as guidance steers it (`TrackGuide.rejoin`).
+        False when it is not on the plan."""
         i = plan.index_of(waypoint_id)
         if i is None or len(plan.waypoints) < 2:
             return False
         self._route_id = plan.route_id
         self._from_id = plan.waypoints[max(i, 1) - 1].id
         self._arrived, self._held = False, True
+        self._direct_pending, self._direct = i >= 1, None
         return True
 
     def update(self, plan: RoutePlan, lat: float, lon: float, sog_knots: float | None) -> Progress:
@@ -78,6 +85,14 @@ class ProgressTracker:
         if plan.route_id != self._route_id:
             self.reset()
             self._route_id = plan.route_id
+        if self._direct_pending:
+            self._direct, self._direct_pending = (lat, lon), False
+
+        def start(leg: int) -> tuple[float, float]:
+            # The direct leg while it is held; the route's own leg otherwise.
+            if self._held and self._direct is not None:
+                return self._direct
+            return wps[leg].lat, wps[leg].lon
 
         leg = plan.index_of(self._from_id) if self._from_id is not None else None
         if leg is None or leg > last_leg:
@@ -88,13 +103,14 @@ class ProgressTracker:
 
         while not self._arrived:
             capture = self._capture_m(plan, leg + 1)
-            a, b = wps[leg], wps[leg + 1]
-            length = g.haversine_m(a.lat, a.lon, b.lat, b.lon)
-            along = g.along_track_m(a.lat, a.lon, b.lat, b.lon, lat, lon)
+            (a_lat, a_lon), b = start(leg), wps[leg + 1]
+            length = g.haversine_m(a_lat, a_lon, b.lat, b.lon)
+            along = g.along_track_m(a_lat, a_lon, b.lat, b.lon, lat, lon)
             reached = along >= length - capture or g.haversine_m(lat, lon, b.lat, b.lon) <= capture
             if not reached:
                 break
-            self._held = False  # the rejoined leg is sailed: on as usual from here
+            # The rejoined leg is sailed: on as usual from here.
+            self._held, self._direct = False, None
             if leg == last_leg and plan.circuit:
                 leg = 0  # the closing waypoint is the first: on round again (keelson#493)
                 break
@@ -105,7 +121,8 @@ class ProgressTracker:
         self._from_id = wps[leg].id
 
         a, b = wps[leg], wps[leg + 1]
-        xtd = g.cross_track_m(a.lat, a.lon, b.lat, b.lon, lat, lon)
+        a_lat, a_lon = start(leg)
+        xtd = g.cross_track_m(a_lat, a_lon, b.lat, b.lon, lat, lon)
         dist = g.haversine_m(lat, lon, b.lat, b.lon)
         brg = g.bearing_deg(lat, lon, b.lat, b.lon)
 
@@ -117,7 +134,7 @@ class ProgressTracker:
             # A VARIABLE corridor is judged where she is, each side falling back to the leg's
             # (crowsnest-dev#287; the same rule as Crowsnest's limitsAtShip).
             here = limits_at_ship(
-                (a.lat, a.lon),
+                (a_lat, a_lon),
                 (b.lat, b.lon),
                 lat,
                 lon,

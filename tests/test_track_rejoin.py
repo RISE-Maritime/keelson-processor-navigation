@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import pytest
 
-from nav.guidance.track import Own, TrackGuide
+from nav.guidance.track import Own, TrackGuide, wrap180
 from nav.route_monitor import geodesy as g
 from nav.route_monitor.progress import ProgressTracker
-from tests.routes import square_route
+from nav.world.route import RouteLimits, RoutePlan, WaypointPlan
+from tests.routes import ORIGIN, square_route
 from tests.test_track_repeat import _load, _slipway_rig, slipway_conf  # noqa: F401 (fixture)
 
 pytestmark = pytest.mark.unit
@@ -48,7 +49,7 @@ def test_once_the_rejoined_leg_is_sailed_progress_goes_on_as_usual():
     assert p.from_waypoint_id == "wp2"
 
 
-def test_rejoined_at_a_later_waypoint_it_is_the_leg_that_arrives_there():
+def test_rejoined_at_a_later_waypoint_it_is_judged_on_a_direct_leg_from_where_she_is():
     plan = square_route()
     tracker = ProgressTracker()
     tracker.rejoin(plan, "wp2")
@@ -56,6 +57,8 @@ def test_rejoined_at_a_later_waypoint_it_is_the_leg_that_arrives_there():
     # West of wp1, nearer the first leg than the second: re-acquired, it would be the first.
     p = tracker.update(plan, *g.destination(wp1.lat, wp1.lon, 270.0, 200.0), 10.0)
     assert (p.from_waypoint_id, p.next_waypoint_id) == ("wp1", "wp2")
+    # On the line from where she was to wp2, not 200 m off the wp1 -> wp2 leg's.
+    assert abs(p.xtd_m) < 1.0 and not p.deviation_active
 
 
 def test_a_waypoint_not_on_the_plan_changes_nothing():
@@ -101,3 +104,85 @@ def test_a_new_voyage_from_the_first_waypoint_handed_at_the_end_sails_another_la
     assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
     progress = rig.p.monitor.status.progress
     assert progress.from_waypoint_id == first and not progress.arrived
+
+
+# -- Skip WP: a direct leg to the next mark (2026-12-20) ------------------------------------------
+
+
+def _at(east_m: float, north_m: float):
+    lat, lon = g.destination(*ORIGIN, 0.0, north_m)
+    return g.destination(lat, lon, 90.0, east_m)
+
+
+def _gentle_port_turn() -> RoutePlan:
+    """North to wp1, then a gentle port turn to wp2 and on north. From 500 m short of wp1, wp2
+    is fine on her port bow -- while the wp1 -> wp2 line, extended back, passes to starboard."""
+    points = ((0.0, 0.0), (0.0, 1000.0), (-200.0, 1600.0), (-200.0, 2600.0))
+    wps = tuple(
+        WaypointPlan(id=f"wp{i}", lat=lat, lon=lon, planned_sog_knots=6.0, radius_m=30.0)
+        for i, (lat, lon) in enumerate(_at(e, n) for e, n in points)
+    )
+    return RoutePlan("skip", 1, wps, limits=RouteLimits())
+
+
+def test_skipping_a_waypoint_turns_her_the_short_way_for_the_next():
+    """Crowsnest's Skip WP, as Ted saw it in port: skipping a mark before a port turn put her to
+    starboard, onto the line of the leg that arrives at the next mark."""
+    plan = _gentle_port_turn()
+    guide = TrackGuide()
+    here = _at(0.0, 500.0)
+    own = Own(*here, heading_deg=0.0)
+    assert guide.follow(plan, own).to_waypoint_id == "wp1"
+
+    guide.rejoin(plan, "wp2")
+    state = guide.follow(plan, own)
+    assert (state.from_waypoint_id, state.to_waypoint_id) == ("wp1", "wp2")
+    to_wp2 = g.bearing_deg(*here, plan.waypoints[2].lat, plan.waypoints[2].lon)
+    assert abs(state.xte_m) < 0.5
+    order = guide.helm(guide.course(state, own), own)
+    assert abs(wrap180(order.course_deg - to_wp2)) < 1.0
+    assert order.steering_pct < 0.0  # port, the short way round
+
+
+def test_after_a_skip_the_monitor_judges_the_direct_leg():
+    plan = _gentle_port_turn()
+    tracker = ProgressTracker()
+    here = _at(0.0, 500.0)
+    assert tracker.update(plan, *here, 6.0).next_waypoint_id == "wp1"
+    assert tracker.rejoin(plan, "wp2")
+    p = tracker.update(plan, *here, 6.0)
+    assert (p.from_waypoint_id, p.next_waypoint_id) == ("wp1", "wp2")
+    # Judged on the wp1 -> wp2 line she would be ~160 m off it, and in deviation at once.
+    assert abs(p.xtd_m) < 0.5 and not p.deviation_active
+
+
+def test_at_the_skipped_to_mark_she_goes_on_along_the_route():
+    plan = _gentle_port_turn()
+    guide, tracker = TrackGuide(), ProgressTracker()
+    here = _at(0.0, 500.0)
+    guide.rejoin(plan, "wp2")
+    tracker.rejoin(plan, "wp2")
+    guide.follow(plan, Own(*here, heading_deg=0.0))
+    tracker.update(plan, *here, 6.0)
+    wp2 = plan.waypoints[2]
+    past = g.destination(wp2.lat, wp2.lon, 0.0, 5.0)
+    state = guide.follow(plan, Own(*past, heading_deg=0.0))
+    assert (state.from_waypoint_id, state.to_waypoint_id) == ("wp2", "wp3")
+    p = tracker.update(plan, *past, 6.0)
+    assert (p.from_waypoint_id, p.next_waypoint_id) == ("wp2", "wp3")
+    # The route's own leg now: off it to the east is off track again.
+    aside = g.destination(*_at(-200.0, 2000.0), 90.0, 40.0)
+    assert guide.follow(plan, Own(*aside, heading_deg=0.0)).xte_m > 35.0
+    assert tracker.update(plan, *aside, 6.0).xtd_m > 35.0
+
+
+def test_a_skip_inside_the_marks_wheel_over_turns_for_the_one_after():
+    plan = _gentle_port_turn()
+    guide = TrackGuide()
+    wp2 = plan.waypoints[2]
+    # 20 m east of wp2: the direct leg runs west, and its 90-degree turn north wheels over 30 m
+    # out (wp2's radius) -- already behind her.
+    close = g.destination(wp2.lat, wp2.lon, 90.0, 20.0)
+    guide.rejoin(plan, "wp2")
+    state = guide.follow(plan, Own(*close, heading_deg=0.0))
+    assert state.to_waypoint_id == "wp3"
