@@ -1212,3 +1212,36 @@ def test_with_nobody_holding_it_the_ans_takes_the_conn_after_the_grace(default_c
     assert not rig.p.conn_held
     rig.run(2.0)
     assert rig.p.conn_held
+
+
+def test_a_station_seizing_the_conn_carries_the_order_on(default_conf):
+    """Measured 2026-12-19 22:10:51: Crowsnest released, the ANS took the conn, and a second
+    later the station published a lease of its own with no request. The ANS read that as "conn
+    lost", fell back, and she stopped. A station taking the conn wants to command her, not to
+    stop her."""
+    rig = _sailing(default_conf)
+    rig.lease(OPERATOR, "seized-1")  # a fresh lease: no command_request, no grant
+    rig.run(0.5)
+    assert not rig.p.conn_held
+    assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+    assert "carrying out the order of ted@roc1" in rig.p.conduct.reason
+    assert rig.p.order.kind is Kind.TRACK
+    summaries = [o.payload.get("summary", "") for o in rig.published("navigation_decision")]
+    assert any("without a request" in s and "stays in force" in s for s in summaries), summaries
+
+
+def test_after_a_seize_a_lapse_hands_her_back_to_the_ans(default_conf):
+    rig = _sailing(default_conf)
+    rig.lease(OPERATOR, "seized-1")
+    rig.run(0.5)
+    rig.run(31.0)  # the station never heartbeats its seized lease
+    assert rig.p.conn_held
+    assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+
+
+def test_another_navigation_process_seizing_the_conn_is_still_a_loss(default_conf):
+    rig = _sailing(default_conf)
+    rig.lease("navigation/1@sim-usv-alpha", "nav-1")
+    rig.run(0.5)
+    assert not rig.p.conn_held
+    assert rig.p.conduct.mode is not Mode.UNDERWAY, rig.p.conduct.reason

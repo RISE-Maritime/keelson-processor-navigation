@@ -665,6 +665,12 @@ class Processor:
             detail = event.detail
             if default and event.kind == "taken" and self.order is not None:
                 detail += f"; order {self.order.describe()} stays in force"
+            seized = default and event.kind == "lost" and self._seized_by(now_ns)
+            if seized:
+                detail = (
+                    f"conn taken by {seized} without a request; "
+                    f"order {self.order.describe()} stays in force under its conn"
+                )
             if not (event.kind == "requested" and self._last_lease_event == "requested"):
                 self._decide(
                     now_ns,
@@ -675,8 +681,10 @@ class Processor:
             self._last_lease_event = event.kind
             if event.kind == "taken":
                 self._attended_ns = now_ns  # the watchdog counts from when she became its own
-            if event.kind == "handed" and self.guidance is not None:
+            if (event.kind == "handed" or seized) and self.guidance is not None:
                 if default:
+                    # A station that seized the conn rather than asking for it (Crowsnest taking
+                    # it back a second after releasing, 2026-12-19) wants to command her as well.
                     # The station asked for the conn to command her, not to stop her: the order
                     # in force goes on under its conn until it orders otherwise (Ted, 2026-11-25).
                     voyage = self.selection.voyage
@@ -687,6 +695,14 @@ class Processor:
                     # silent, by the same path as the end of a voyage.
                     self.guidance.release_helm()
         return out
+
+    def _seized_by(self, now_ns: int) -> str | None:
+        """The station whose live lease took the conn from this process, or None for a lapse, a
+        release, or another navigation process (which carries out no order of its own here)."""
+        h = self.lease_book.holder(now_ns)
+        if h is None or h.controller_id == self.lease.cfg.controller_id:
+            return None
+        return None if is_navigation_process(h.controller_id) else h.controller_id
 
     def _watchdog(self, now_ns: int, mode: Mode, own) -> None:
         """Unattended -- the conn its own, and no order since it became so -- for longer than

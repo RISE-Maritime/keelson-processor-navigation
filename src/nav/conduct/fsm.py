@@ -18,7 +18,9 @@ mode for that tick. Two rules carry the safety case:
   releasing the lease no longer stops her -- the conn comes back to this process and the order in
   force goes on, because "nobody holds it" now means "the ANS does". Stopping her is an order (hold,
   loiter, crash stop) or the E-stop. A FALLBACK is then left by any new order (``orders_taken``
-  moved on), whoever gave it, and ARRIVED ends without releasing a conn it keeps by design.
+  moved on), whoever gave it, and ARRIVED ends without releasing a conn it keeps by design. A
+  station that takes the conn from it is treated as one granted it on request (``directed``), asked
+  or not (Ted, 2026-12-19): the order in force goes on under the station's conn.
 """
 
 from __future__ import annotations
