@@ -112,6 +112,22 @@ def test_resume_under_a_station_s_conn_carries_its_order_on(default_conf):
     assert rig.p._ordered_by == OPERATOR
 
 
+def test_the_station_heard_holding_again_needs_no_grace(default_conf):
+    """T9 on the live bus: under a station's conn the restart waited the 12 s grace out, and she
+    sat stopped. Its heartbeat arriving is what the grace waits for."""
+    rig, store = _sailing_kept(default_conf, "resume", grace_s=12.0)
+    _request(rig)
+    rig.run(0.5)
+    token = _granted_token(rig)
+    rig.lease(OPERATOR, token)
+    rig.run(1.0)
+    assert store.doc["conn_holder"] == OPERATOR
+    _restart(rig, store, seconds=1.0, before=lambda: rig.lease(OPERATOR, token))
+    assert not rig.p.conn_held, "the station keeps the conn it held"
+    assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+    assert "carrying out the order of ted@roc1" in rig.p.conduct.reason
+
+
 def test_standby_holds_her_where_she_is(default_conf):
     rig, store = _sailing_kept(default_conf, "standby")
     _restart(rig, store)

@@ -561,7 +561,11 @@ class Processor:
         # no station held it then, so there is no station's heartbeat to wait for. Waiting the
         # grace out left her stopped for 12 s on every restart (2026-12-19).
         own_conn = self._held_before_restart(now_ns)
-        if self._restart_pending and (settled or (own_conn and self._kept_voyage_heard())):
+        # Or the station that held it then is heard holding it now: its heartbeat has arrived,
+        # which is all the grace waits for. Waiting it out anyway left her stopped for 11 s
+        # under a live station's conn (T9, 2026-12-21).
+        heard = own_conn or self._holder_heard_again(now_ns)
+        if self._restart_pending and (settled or (heard and self._kept_voyage_heard())):
             self._restarted(now_ns, own)
         if default:
             # Held before the machine steps, so a conn that comes back to it -- released, or lapsed
@@ -787,6 +791,14 @@ class Processor:
             and kept.conn_holder == self.lease.cfg.controller_id
             and now_ns - kept.alive_ns <= int(self.conf["conduct"]["lease_ttl_s"] * 1e9)
         )
+
+    def _holder_heard_again(self, now_ns: int) -> bool:
+        """The station its kept record names as the holder is the live holder now."""
+        kept = self._kept
+        if kept is None or kept.conn_holder in (None, self.lease.cfg.controller_id):
+            return False
+        holder = self.lease_book.holder(now_ns)
+        return holder is not None and holder.controller_id == kept.conn_holder
 
     def _kept_voyage_heard(self) -> bool:
         """The voyage its kept order was for is the one selected: it can be resumed now."""
