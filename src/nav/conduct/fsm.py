@@ -21,6 +21,11 @@ mode for that tick. Two rules carry the safety case:
   moved on), whoever gave it, and ARRIVED ends without releasing a conn it keeps by design. A
   station that takes the conn from it is treated as one granted it on request (``directed``), asked
   or not (Ted, 2026-12-19): the order in force goes on under the station's conn.
+- A FALLBACK on stale own-ship inputs, or on a station taking the helm, is a pause and not a
+  stand-down (Ted, 2026-12-21): once the inputs are fresh again, or the helm is free again (manual
+  control released), the order in force goes on -- provided the conn is still under the same
+  lease, carried by the holder's order, or has come back to this process as its default holder.
+  Any other loss still needs a new order.
 """
 
 from __future__ import annotations
@@ -28,6 +33,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .state import Mode, SubMode
+
+# The FALLBACK causes that pause the order in force rather than end it.
+RESUMABLE = ("inputs", "helm")
 
 
 @dataclass(frozen=True)
@@ -97,6 +105,7 @@ class Conduct:
         self._fallback_token: str | None = None
         self._fallback_serial = 0
         self._fallback_orders = 0
+        self._fallback_cause: str | None = None  # inputs | helm | other
         self._ended_route: str | None = None
         self._under_order = False  # UNDERWAY on the holder's order, not on a conn of its own
 
@@ -104,6 +113,12 @@ class Conduct:
     def under_order(self) -> bool:
         """The last UNDERWAY was on the conn holder's order, not on a conn of its own."""
         return self._under_order
+
+    @property
+    def resumable(self) -> bool:
+        """In a FALLBACK that pauses the order in force (stale inputs, the helm taken) rather than
+        ends it: whoever ordered it is not stood down."""
+        return self.mode is Mode.FALLBACK and self._fallback_cause in RESUMABLE
 
     def step(self, g: Gates) -> Step:
         before, before_sub = self.mode, self.sub_mode
@@ -133,8 +148,9 @@ class Conduct:
                 return Mode.READY, none, f"{g.route_reason}; not underway: {blocker}"
             return Mode.UNDERWAY, sub, f"{g.route_reason}; {_acting(g)}"
         if m is Mode.UNDERWAY:
-            loss = self._loss(g)
-            if loss is not None:
+            lost = self._loss(g)
+            if lost is not None:
+                self._fallback_cause, loss = lost
                 return Mode.FALLBACK, none, loss
             if _route_arrived(g):
                 return Mode.ARRIVED, none, "final waypoint reached"
@@ -146,6 +162,9 @@ class Conduct:
                 return Mode.READY, none, f"a new order from the conn holder {g.directed_by}"
             if g.default_holder and g.orders_taken != self._fallback_orders:
                 return Mode.READY, none, "a new order after fallback"
+            resumed = self._resumes(g)
+            if resumed is not None:
+                return Mode.READY, none, resumed
             if g.route is None and (not g.conn_held or g.default_holder):
                 return Mode.IDLE, none, "fallback cleared: no route selected and conn not held"
             return Mode.FALLBACK, none, self.reason
@@ -177,24 +196,53 @@ class Conduct:
             return "already at the final waypoint"
         return None
 
-    def _loss(self, g: Gates) -> str | None:
+    def _loss(self, g: Gates) -> tuple[str, str] | None:
+        """(cause, reason) of a loss that ends UNDERWAY, or None."""
         if g.route is None:
-            return f"route no longer selected: {g.route_reason}"
+            return "other", f"route no longer selected: {g.route_reason}"
         if not (g.conn_held or g.directed):
             if g.helm == "other":
-                return "a station took the helm (the vehicle_control mapping)"
+                return "other", "a station took the helm (the vehicle_control mapping)"
             if not self._under_order:
-                return "conn lost"
+                return "other", "conn lost"
             if g.conn_holder is None:
-                return "the conn holder's lease lapsed"
-            return f"the conn is now {g.conn_holder}'s, which has given no order"
+                return "other", "the conn holder's lease lapsed"
+            return "other", f"the conn is now {g.conn_holder}'s, which has given no order"
         if not g.may_drive:
-            return f"authority no longer allows driving: {g.authority_note}"
+            return "other", f"authority no longer allows driving: {g.authority_note}"
         if not g.ownship_fresh:
-            return f"own-ship inputs missing or stale: {', '.join(g.missing_inputs)}"
+            return "inputs", (
+                f"own-ship inputs missing or stale: {', '.join(g.missing_inputs)}; "
+                "the order goes on when they are fresh again"
+            )
         if g.helm == "other":
-            return "a station took the helm (the vehicle_control mapping)"
+            return "helm", (
+                "a station took the helm (the vehicle_control mapping); "
+                "the order goes on when it is free again"
+            )
         return None
+
+    def _resumes(self, g: Gates) -> str | None:
+        """Why a paused order goes on now, or None. Everything UNDERWAY needs is back, and the
+        conn is in the hands it was in: the same lease of its own, the holder whose order it
+        carries out, or (as default holder) back with this process."""
+        if self._fallback_cause not in RESUMABLE:
+            return None
+        if g.route is None or not g.guidance or not g.may_drive:
+            return None
+        if not g.ownship_fresh or g.helm not in ("free", "ours"):
+            return None
+        if g.conn_held:
+            if not (g.default_holder or g.conn_token == self._fallback_token):
+                return None
+        elif not g.directed:
+            return None
+        back = (
+            "own-ship inputs are fresh again"
+            if self._fallback_cause == "inputs"
+            else "the helm is free again"
+        )
+        return f"{back}: the order in force goes on"
 
 
 def _acting(g: Gates) -> str:

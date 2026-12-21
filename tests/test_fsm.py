@@ -283,3 +283,67 @@ def test_directed_course_order_past_the_routes_end_goes_underway():
     c = Conduct()
     step = c.step(replace(DIRECTED, arrived=True, order="course_over_ground_deg"))
     assert step.mode is Mode.UNDERWAY, step.reason
+
+
+# -- a paused order goes on (Ted, 2026-12-21) ---------------------------------------------------
+
+
+def test_fresh_inputs_again_resume_the_order_under_its_own_conn():
+    c = machine_in(Mode.UNDERWAY)
+    assert c.step(replace(GOOD, **BAD["ownship"])).mode is Mode.FALLBACK
+    assert c.resumable
+    step = c.step(GOOD)
+    assert step.mode is Mode.READY and "fresh again" in step.reason
+    assert c.step(GOOD).mode is Mode.UNDERWAY
+
+
+def test_fresh_inputs_resume_under_the_holders_order():
+    c = _directed_underway()
+    assert c.step(replace(DIRECTED, **BAD["ownship"])).mode is Mode.FALLBACK
+    assert c.step(DIRECTED).mode is Mode.READY
+    assert c.step(DIRECTED).mode is Mode.UNDERWAY
+
+
+def test_manual_control_released_hands_back_the_order_in_force():
+    c = _directed_underway()
+    step = c.step(replace(DIRECTED, helm="other"))
+    assert step.mode is Mode.FALLBACK and "goes on when it is free" in step.reason
+    # Still manual: nothing moves.
+    assert c.step(replace(DIRECTED, helm="other")).mode is Mode.FALLBACK
+    step = c.step(replace(DIRECTED, helm="free"))
+    assert step.mode is Mode.READY and "helm is free again" in step.reason
+    assert c.step(replace(DIRECTED, helm="free")).mode is Mode.UNDERWAY
+
+
+def test_manual_released_with_the_conn_back_to_the_default_holder_goes_on():
+    c = _directed_underway()
+    c.step(replace(DIRECTED, helm="other", default_holder=True))
+    back = replace(GOOD, conn_token="t9", default_holder=True, helm="free")
+    assert c.step(back).mode is Mode.READY
+
+
+def test_a_pause_does_not_resume_under_a_different_lease_of_its_own():
+    c = machine_in(Mode.UNDERWAY)
+    c.step(replace(GOOD, **BAD["ownship"]))
+    assert c.step(replace(GOOD, conn_token="t2")).mode is Mode.FALLBACK
+
+
+def test_a_pause_does_not_resume_once_the_holder_has_stood_it_down():
+    c = _directed_underway()
+    c.step(replace(DIRECTED, helm="other"))
+    assert c.step(replace(DIRECTED, helm="free", directed=False)).mode is Mode.FALLBACK
+
+
+@pytest.mark.parametrize("still", [dict(helm="unknown"), BAD["authority"], BAD["route"]])
+def test_a_pause_waits_for_everything_underway_needs(still):
+    c = machine_in(Mode.UNDERWAY)
+    c.step(replace(GOOD, **BAD["ownship"]))
+    assert c.step(replace(GOOD, **still)).mode is not Mode.READY
+
+
+@pytest.mark.parametrize("bad", ["conn", "authority", "route"])
+def test_other_losses_still_need_a_new_order(bad):
+    c = machine_in(Mode.UNDERWAY)
+    c.step(replace(GOOD, **BAD[bad]))
+    assert c.mode is Mode.FALLBACK and not c.resumable
+    assert c.step(GOOD).mode is Mode.FALLBACK

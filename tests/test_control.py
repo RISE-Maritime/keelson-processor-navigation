@@ -67,6 +67,7 @@ class Rig:
         self.pos = g.destination(wp0.lat, wp0.lon, 0.0, 100.0)
         self.sog = 8.0
         self.out: list = []
+        self.silent: set[str] = set()  # own-ship subjects that stop arriving
 
     def lease(self, controller: str, token: str) -> None:
         self.p.world.put_lease(
@@ -89,7 +90,8 @@ class Rig:
             ("course_over_ground_deg", 0.0),
             ("speed_over_ground_knots", self.sog),
         ):
-            w.inputs.put(subject, Sample(value, self.now))
+            if subject not in self.silent:
+                w.inputs.put(subject, Sample(value, self.now))
         out = self.p.tick(self.now)
         if self.p.actuation.mapping == "install":
             self.mapping = wanted_mapping(SRC, 1.0)
@@ -860,15 +862,19 @@ def test_a_lease_left_to_lapse_by_ttl_stops_her_and_frees_the_helm(control_conf)
     assert rig.mapping == {}, "the operator's helm is still mapped to guidance"
 
 
-def test_a_station_taking_the_helm_stands_her_down(control_conf):
+def test_a_station_taking_the_helm_pauses_her_and_letting_go_hands_the_order_back(control_conf):
+    """Ted, 2026-12-21: manual control released hands her straight back to the order in force
+    under the holder's conn; it was 17 s stopped until the station sent a new route (T4)."""
     rig = _directed(control_conf)
     rig.mapping = wanted_mapping("roc/helm", 1.0)
     rig.run(0.5)
     assert rig.p.conduct.mode is Mode.FALLBACK
     assert "a station took the helm" in rig.p.conduct.reason
-    rig.mapping = {}  # the station lets go: still no order, so she stays stood down
+    assert rig.p.directed, "a paused order is not stood down"
+    rig.mapping = {}  # the station lets go
     rig.run(1.0)
-    assert rig.p.conduct.mode is Mode.FALLBACK
+    assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+    assert "carrying out the order of ted@roc1" in rig.p.conduct.reason
 
 
 def test_no_advice_is_auto_accepted_under_an_operators_conn(control_conf):
@@ -1160,18 +1166,42 @@ def test_a_permitted_controller_that_is_no_instructor_is_still_outranked(default
     assert p.response["result"] == "COMMAND_RESULT_DENIED"
 
 
-def test_after_a_fallback_any_new_order_re_arms_the_default_holder(default_conf):
+def test_letting_go_of_the_helm_hands_the_default_holder_its_order_back(default_conf):
     rig = _sailing(default_conf)
     rig.mapping = wanted_mapping("roc/helm", 1.0)  # a station takes the helm
     rig.run(0.5)
     assert rig.p.conduct.mode is Mode.FALLBACK, rig.p.conduct.reason
     rig.mapping = {}
     rig.run(1.0)
-    assert rig.p.conduct.mode is Mode.FALLBACK, "letting go of the helm is no order"
+    assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+    # A new order is taken as before.
     p = rig.call("set_guidance_order", {"caller": caller(INSTRUCTOR), "order": {"track": {}}})
     assert p.response["result"] == "COMMAND_RESULT_ACCEPTED", p.response["detail"]
     rig.run(1.0)
     assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+
+
+def _stale_then_fresh(rig) -> None:
+    rig.silent = {"location_fix"}
+    rig.run(10.0)
+    assert rig.p.conduct.mode is Mode.FALLBACK, rig.p.conduct.reason
+    assert "fresh again" in rig.p.conduct.reason, "the operator is told it goes on"
+    rig.silent = set()
+    rig.run(1.0)
+    assert rig.p.conduct.mode is Mode.UNDERWAY, rig.p.conduct.reason
+
+
+def test_fresh_inputs_again_resume_the_default_holders_order(default_conf):
+    """Ted, 2026-12-21: a FALLBACK on stale own-ship inputs alone is a pause."""
+    rig = _sailing(default_conf)
+    _stale_then_fresh(rig)
+    assert rig.p.conn_held
+
+
+def test_fresh_inputs_again_resume_the_holders_order(control_conf):
+    rig = _directed(control_conf)
+    _stale_then_fresh(rig)
+    assert "carrying out the order of ted@roc1" in rig.p.conduct.reason
 
 
 def test_default_holder_needs_yield_on_request(default_conf):

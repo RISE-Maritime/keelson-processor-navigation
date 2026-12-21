@@ -632,7 +632,10 @@ class Processor:
             )
 
         mode = step.mode
-        if self.directed and mode in (Mode.FALLBACK, Mode.ENDED):
+        # A paused order (stale inputs, the helm taken) is not stood down: it goes on when they
+        # come back (Ted, 2026-12-21). Any other FALLBACK, or the end, needs a new order.
+        paused = mode is Mode.FALLBACK and self.conduct.resumable
+        if self.directed and mode in (Mode.FALLBACK, Mode.ENDED) and not paused:
             self._stand_down(now_ns, step.reason)
             self.directed = False
         if step.changed and mode is Mode.FALLBACK and step.before is Mode.UNDERWAY:

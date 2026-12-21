@@ -152,6 +152,11 @@ What the state machine guarantees:
   comes back to it with the order in force. After a FALLBACK the processor does not take the conn
   back, even with `take_conn_when_free`; only a grant naming it, or a new order from the live conn
   holder, resumes.
+- **Stale inputs, or a station taking the helm, only pause the order** (2026-12-21). Once the
+  inputs are fresh again, or the helm is free again (manual control released), the order in force
+  goes on -- under the same lease of its own, the same holder's order, or a conn that came back to
+  it as default holder. The FALLBACK reason says so ("the order goes on when …"). Any other loss
+  still needs a new order.
 - **A stalled tick loop goes silent.** Axes are repeated only until `command_hold_s` after the
   last tick.
 
@@ -232,8 +237,8 @@ and never lets go of a free one:
   granted it on request: the order goes on under the station's conn (logged "conn taken by …
   without a request"). Crowsnest did exactly that a second after releasing, and she stopped
   (2026-12-19). Another navigation process taking it is still a loss;
-- after a FALLBACK (a station took the helm, inputs went stale) **any** new order re-arms it, and
-  arrival ends the voyage without releasing the conn;
+- after a FALLBACK **any** new order re-arms it (a pause on stale inputs or a taken helm needs
+  none: it goes on by itself, above), and arrival ends the voyage without releasing the conn;
 - **just started**, it waits `startup_grace_s` (12 s, longer than a holder's 10 s heartbeat) before
   taking a conn that looks free: it has heard no lease yet, and taking at once stole a ROC's live
   conn on every restart;
