@@ -230,9 +230,12 @@ class Guidance:
                 lat, lon = order.position
                 helm_order = self.track.helm(g.bearing_deg(own.lat, own.lon, lat, lon), own)
             elif order.kind is Kind.COURSE and not avoiding:
-                helm_order = self.track.helm(order.value_deg, own)
+                turn = self.track.turn_rate_degps(own, order.turn_radius_m, order.turn_rate_degps)
+                helm_order = self.track.helm(order.value_deg, own, turn, now_ns)
             elif order.kind is Kind.HEADING and not avoiding:
-                helm_order, heading_frame = self.track.helm_heading(order.value_deg, own), True
+                turn = self.track.turn_rate_degps(own, order.turn_radius_m, order.turn_rate_degps)
+                helm_order = self.track.helm_heading(order.value_deg, own, turn, now_ns)
+                heading_frame = True
             else:
                 offset = self.track_offset_m(order, plan)
                 helm_order = self.track.helm(self.track.course(self.state, own, offset), own)

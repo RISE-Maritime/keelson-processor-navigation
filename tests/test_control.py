@@ -416,6 +416,21 @@ def test_a_heading_order_steers_by_heading_and_reports_steering(control_conf):
     assert check_payload(state, parse("NavigationState.proto", "NavigationState")) == []
 
 
+def test_a_course_order_with_a_turn_radius_comes_round_on_it_and_restates_it(control_conf):
+    rig = _underway(control_conf)
+    order = {"course_over_ground_deg": 90.0, "speed_knots": 5.0, "turn_radius_m": 200.0}
+    p = rig.call("set_guidance_order", {"caller": caller(token="grant-1"), "order": order})
+    assert p.response["result"] == "COMMAND_RESULT_ACCEPTED", p.response["detail"]
+    rig.run(1.0)
+    setpoint = rig.published("navigation_setpoint")[-1].payload
+    assert setpoint["steering"] == {"course_over_ground_deg": 90.0}
+    # Not the whole 90 degrees at once: the heading it steers for is walked round at SOG / R.
+    assert 0.0 < setpoint["actuation"]["heading_deg"] < 90.0
+    state = rig.published("navigation_state")[-1].payload
+    assert state["guidance_order"] == order
+    assert check_payload(state, parse("NavigationState.proto", "NavigationState")) == []
+
+
 def test_hold_drives_neutral_and_track_rejoins(control_conf):
     rig = _underway(control_conf)
     token = {"caller": caller(token="grant-1")}

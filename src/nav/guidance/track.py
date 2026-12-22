@@ -22,6 +22,14 @@ leg change's step in setpoint gives no derivative kick. Positive is starboard, a
 ``yaw_kd_pct_per_degps * turn rate at full helm / 100``: on a hull that turns at its demanded rate
 within a tick (Slipway L0, 12 deg/s for alpha) a gain of 1 or more makes the helm alternate hard
 over every tick, so the default is small and a hull with real yaw inertia is tuned per platform.
+
+A course or heading order may say how she turns onto it (keelson#500): on a circle of radius R over
+the ground, or at a rate. Then the heading the PD steers for is not the target but a setpoint walked
+from where she points towards it at no more than that rate -- SOG / R for a radius, with SOG floored
+at ``min_sog_for_turn_knots`` so a vessel barely making way still comes round. She sails the arc the
+station drew. The setpoint never runs more than ``max_turn_lead_deg`` ahead of her heading, so a
+hull that cannot turn that fast is not wound up into a hard-over at the end. With no turn on the
+order the setpoint is the target, as before.
 """
 
 from __future__ import annotations
@@ -52,6 +60,8 @@ class TrackConfig:
     yaw_kd_pct_per_degps: float = 2.0
     max_drift_deg: float = 30.0
     min_sog_for_drift_knots: float = 1.0
+    min_sog_for_turn_knots: float = 1.0
+    max_turn_lead_deg: float = 30.0
 
 
 @dataclass(frozen=True)
@@ -106,6 +116,48 @@ class TrackGuide:
         #: ``follow`` finds her (pending until then), and it ends at the waypoint's wheel-over.
         self._direct_pending = False
         self._direct: Position | None = None
+        self.release_turn()
+
+    def release_turn(self) -> None:
+        """Forget a limited turn: the next one starts from where she points."""
+        self._turn_sp: float | None = None
+        self._turn_ns: int | None = None
+
+    def turn_rate_degps(
+        self, own: Own, radius_m: float | None = None, rate_degps: float | None = None
+    ) -> float | None:
+        """The most she may turn by, in deg/s: the rate given, else SOG / R. None = unlimited."""
+        if rate_degps is not None:
+            return rate_degps
+        if radius_m is None:
+            return None
+        sog = max(own.sog_knots or 0.0, self.cfg.min_sog_for_turn_knots) * KNOT_MPS
+        return math.degrees(sog / radius_m)
+
+    def _walk(self, target_deg: float, own: Own, rate_degps: float | None, now_ns: int | None):
+        """The heading to steer for this tick: ``target_deg``, or with a rate, a setpoint walked
+        towards it at no more than that rate, never more than max_turn_lead_deg ahead of her."""
+        if rate_degps is None or now_ns is None:
+            self.release_turn()
+            return target_deg % 360.0
+        if self._turn_sp is None or self._turn_ns is None or now_ns <= self._turn_ns:
+            sp = own.heading_deg
+        else:
+            dt = min((now_ns - self._turn_ns) / 1e9, 5.0)
+            sp = self._turn_sp
+            remaining = wrap180(target_deg - sp)
+            step = min(abs(remaining), rate_degps * dt)
+            sp += math.copysign(step, remaining)
+        lead = wrap180(sp - own.heading_deg)
+        cap = self.cfg.max_turn_lead_deg
+        if abs(lead) > cap:
+            sp = own.heading_deg + math.copysign(cap, lead)
+        # Never past the target: a lead capped from the far side must not overshoot it.
+        if abs(wrap180(target_deg - own.heading_deg)) <= abs(wrap180(sp - own.heading_deg)):
+            sp = target_deg
+        sp %= 360.0
+        self._turn_sp, self._turn_ns = sp, now_ns
+        return sp
 
     def follow(self, plan: RoutePlan, own: Own) -> TrackState:
         wps = plan.waypoints
@@ -219,15 +271,28 @@ class TrackGuide:
         self._held = True
         self._direct_pending = i >= 1
 
-    def helm_heading(self, heading_deg: float, own: Own) -> HelmOrder:
+    def helm_heading(
+        self,
+        heading_deg: float,
+        own: Own,
+        turn_degps: float | None = None,
+        now_ns: int | None = None,
+    ) -> HelmOrder:
         """The order for a heading, with no drift correction: an ordered heading is where she
-        points, and what she makes good is whatever the water leaves her."""
-        return self._order(
-            own.cog_deg if own.cog_deg is not None else heading_deg, heading_deg, own
-        )
+        points, and what she makes good is whatever the water leaves her. With ``turn_degps`` she
+        comes round to it no faster than that."""
+        steer = self._walk(heading_deg, own, turn_degps, now_ns)
+        return self._order(own.cog_deg if own.cog_deg is not None else heading_deg, steer, own)
 
-    def helm(self, course_deg: float, own: Own) -> HelmOrder:
-        """Heading that makes good ``course_deg`` given her present drift, and the order for it."""
+    def helm(
+        self,
+        course_deg: float,
+        own: Own,
+        turn_degps: float | None = None,
+        now_ns: int | None = None,
+    ) -> HelmOrder:
+        """Heading that makes good ``course_deg`` given her present drift, and the order for it.
+        With ``turn_degps`` she comes round to it no faster than that."""
         drift = 0.0
         if (
             own.cog_deg is not None
@@ -237,7 +302,8 @@ class TrackGuide:
             d = wrap180(own.heading_deg - own.cog_deg)
             if abs(d) <= self.cfg.max_drift_deg:
                 drift = d
-        return self._order(course_deg, (course_deg + drift) % 360.0, own)
+        steer = self._walk((course_deg + drift) % 360.0, own, turn_degps, now_ns)
+        return self._order(course_deg, steer, own)
 
     def _order(self, course_deg: float, heading: float, own: Own) -> HelmOrder:
         error = wrap180(heading - own.heading_deg)

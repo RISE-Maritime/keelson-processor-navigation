@@ -48,6 +48,10 @@ class GuidanceOrder:
     # keelson#493, TRACK only: sail the route as a circuit, closing from its last waypoint to its
     # first, round and round; arrival never ends the voyage.
     repeat: bool = False
+    # keelson#500, COURSE and HEADING only: how she turns onto it -- on a circle of this radius over
+    # the ground, or at this rate of turn. At most one; None = her own way (unlimited).
+    turn_radius_m: float | None = None
+    turn_rate_degps: float | None = None
 
     @property
     def steers_off_track(self) -> bool:
@@ -95,6 +99,10 @@ class GuidanceOrder:
             payload = {"loiter": loiter}
         else:
             payload = {self.kind.value: self.value_deg}
+            if self.turn_radius_m is not None:
+                payload["turn_radius_m"] = self.turn_radius_m
+            elif self.turn_rate_degps is not None:
+                payload["rate_of_turn_degps"] = self.turn_rate_degps
         if self.speed_knots is not None:
             payload["speed_knots"] = self.speed_knots
         if self.speed_factor is not None:
@@ -162,7 +170,11 @@ class GuidanceOrder:
         value = float(payload[kind.value])
         if not math.isfinite(value) or not 0.0 <= value < 360.0:
             raise OrderError(f"{kind.value} must be in [0, 360), not {value}")
-        return cls(kind, value, None, speed)
+        radius = _positive("turn_radius_m", payload.get("turn_radius_m"))
+        rate = _positive("rate_of_turn_degps", payload.get("rate_of_turn_degps"))
+        if radius is not None and rate is not None:
+            raise OrderError("an order names turn_radius_m or rate_of_turn_degps, not both")
+        return cls(kind, value, None, speed, turn_radius_m=radius, turn_rate_degps=rate)
 
     @classmethod
     def _go_to(cls, go_to: dict, speed: float | None) -> GuidanceOrder:
@@ -238,7 +250,13 @@ class GuidanceOrder:
             )
             return f"go to {lat:.5f}, {lon:.5f}{within}{speed}"
         frame = "course" if self.kind is Kind.COURSE else "heading"
-        return f"{frame} {self.value_deg:05.1f}{speed}"
+        if self.turn_radius_m is not None:
+            turn = f", turning on {self.turn_radius_m:g} m"
+        elif self.turn_rate_degps is not None:
+            turn = f", turning at {self.turn_rate_degps:g} deg/s"
+        else:
+            turn = ""
+        return f"{frame} {self.value_deg:05.1f}{speed}{turn}"
 
 
 def _coordinate(position: tuple[float, float]) -> dict:

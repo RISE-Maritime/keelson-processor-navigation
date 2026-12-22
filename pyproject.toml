@@ -17,8 +17,9 @@ dependencies = [
     # NavigationAuthority, and NavigationState.order_id / ordered_by (crowsnest-dev#94), which
     # Crowsnest's "Slipway override" alarm reads). .25 is the NEWEST build carrying all of them:
     # .26 drops the #316 setpoint subjects and .27/.28 also ControlGate (measured 2026-11-25).
-    # Repin to the -pre.N carrying them once they merge.
-    "keelson==0.6.0.dev38",
+    # Repin to the -pre.N carrying them once they merge. .40 (2026-12-23) adds #500
+    # GuidanceOrder.turn, the radius or rate a course or heading order turns on.
+    "keelson==0.6.0.dev40",
     "eclipse-zenoh>=1.2.1",
     "protobuf>=5.29.1",
     "pyyaml>=6.0",
