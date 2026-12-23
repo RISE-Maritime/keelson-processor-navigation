@@ -138,6 +138,9 @@ class Processor:
         self._order_voyage: str | None = None  # the voyage it was given for
         self.decisions = DecisionLog(conf, id_factory) if self.enabled(DECISION_LOG) else None
         self.conn_held = False
+        # Who holds the conn, as (controller_id, token), or None: the helm backend asks again at
+        # once when it changes, whatever a refused install's back-off says (2026-12-23).
+        self.conn_key: tuple[str, str] | None = None
         self._missing: tuple[str, ...] = ()
         self._own_payload: dict | None = None
         self._last_lease_event: str | None = None
@@ -581,6 +584,7 @@ class Processor:
             )
         self.conn_held = self.lease.held(self.lease_book, now_ns)
         holder = self.lease_book.holder(now_ns)
+        self.conn_key = (holder.controller_id, holder.token) if holder is not None else None
         self.directed = self._directed(now_ns, holder)
         route_reason = self.selection.reason
         if self.monitor is None and plan is not None:

@@ -38,6 +38,12 @@ class RpcFailed(RuntimeError):
 #: thread was waiting somewhere; this is how the next one says where.
 AXES_STALL_S = 2.0
 
+#: After the executor REFUSES an install, wait this long before asking again (unless her mapping
+#: changes). It retried on every tick: on 2026-12-23 sim-ted-ferry-rivo's DP system held her
+#: conn, the executor refused this processor's mapping (Slipway ADR-0264), and it was asked 428
+#: times in about 40 s, each refusal also a KIND_MAPPING_REFUSED decision.
+MAPPING_RETRY_S = 5.0
+
 #: Still silent this long after the report: the process exits, and Docker's restart policy brings
 #: it back. A restart is what cleared the stall on 2026-12-18; until then she sat with no helm and
 #: nobody told. ``os._exit``, because a graceful shutdown joins the stuck thread and undeclares on
@@ -71,6 +77,11 @@ class HelmBackend:
         self._threads: list[threading.Thread] = []
         self._publishers: dict[str, object] = {}
         self._refused: str | None = None
+        # Monotonic seconds of the last refused install, and the mapping it was refused against.
+        self._set_refused_at: float | None = None
+        self._set_refused_against: str | None = None
+        self._conn_key = None
+        self.monotonic = time.monotonic
         self._warned_no_responder = False
         self.axis_puts = 0
         # Monotonic seconds: the last axis put, and since when guidance has wanted one.
@@ -93,9 +104,10 @@ class HelmBackend:
             thread.start()
             self._threads.append(thread)
 
-    def apply(self, actuation: Actuation) -> None:
+    def apply(self, actuation: Actuation, conn_key=None) -> None:
         with self._lock:
             self._actuation = actuation
+            self._note_conn(conn_key)
             if actuation.mapping == "install":
                 self._want_install = True
             elif actuation.mapping == "release":
@@ -181,35 +193,60 @@ class HelmBackend:
 
     def _mapping_loop(self) -> None:
         while not self._stop.is_set():
-            mapping = self._poll()
-            with self._lock:
-                install, release = self._want_install, self._want_release
-                self._want_install = self._want_release = False
-            status = ownership(mapping, self.entity_id, self.source_id)
-            if install and status == FREE:
-                if self._set(wanted_mapping(self.source_id, self.gd["max_axis_age_s"])):
-                    self.world.put_helm_event(
-                        "KIND_MAPPING_INSTALLED",
-                        f"steering and throttle mapped to {self.source_id}",
-                    )
-                    self._refused = None
-                    self._poll()
-            elif install and status not in (FREE, OURS):
-                signature = repr(mapping)
-                if signature != self._refused:
-                    self._refused = signature
-                    self.world.put_helm_event(
-                        "KIND_MAPPING_REFUSED",
-                        f"vehicle_control mapping is {status}; not taking the helm",
-                    )
-                    logger.warning("vehicle_control mapping is %s; not taking the helm", status)
-            if release and status == OURS and self._set({"axes": {}}):
-                self.world.put_helm_event(
-                    "KIND_MAPPING_RELEASED", "vehicle_control mapping cleared"
-                )
-                self._poll()
+            self._mapping_once()
             self._wake.wait(self.gd["mapping_poll_s"])
             self._wake.clear()
+
+    def _note_conn(self, conn_key) -> None:
+        """Under the lock: a change of conn holder (or token) ends a refused install's back-off.
+        When her DP system lets go of the conn, her mapping is as empty as while it was refused,
+        so only the conn says the next install may be taken: waiting out the back-off would leave
+        her without a helm for up to MAPPING_RETRY_S."""
+        if conn_key != self._conn_key:
+            self._conn_key = conn_key
+            self._set_refused_at = self._set_refused_against = None
+
+    def _install_backed_off(self, mapping) -> bool:
+        """Whether a refused install is still too recent to ask again: within MAPPING_RETRY_S of
+        the refusal, and her mapping unchanged since. A change (released, someone else's) asks at
+        once."""
+        if self._set_refused_at is None:
+            return False
+        if repr(mapping) != self._set_refused_against:
+            return False
+        return self.monotonic() - self._set_refused_at < MAPPING_RETRY_S
+
+    def _mapping_once(self) -> None:
+        """One pass of the mapping thread: read her mapping, then install or release on request."""
+        mapping = self._poll()
+        with self._lock:
+            install, release = self._want_install, self._want_release
+            self._want_install = self._want_release = False
+        status = ownership(mapping, self.entity_id, self.source_id)
+        if install and status == FREE and not self._install_backed_off(mapping):
+            if self._set(wanted_mapping(self.source_id, self.gd["max_axis_age_s"])):
+                self.world.put_helm_event(
+                    "KIND_MAPPING_INSTALLED",
+                    f"steering and throttle mapped to {self.source_id}",
+                )
+                self._refused = None
+                self._set_refused_at = self._set_refused_against = None
+                self._poll()
+            else:
+                self._set_refused_at = self.monotonic()
+                self._set_refused_against = repr(mapping)
+        elif install and status not in (FREE, OURS):
+            signature = repr(mapping)
+            if signature != self._refused:
+                self._refused = signature
+                self.world.put_helm_event(
+                    "KIND_MAPPING_REFUSED",
+                    f"vehicle_control mapping is {status}; not taking the helm",
+                )
+                logger.warning("vehicle_control mapping is %s; not taking the helm", status)
+        if release and status == OURS and self._set({"axes": {}}):
+            self.world.put_helm_event("KIND_MAPPING_RELEASED", "vehicle_control mapping cleared")
+            self._poll()
 
     def _poll(self) -> dict | None:
         from google.protobuf import json_format

@@ -194,7 +194,7 @@ def run(session, conf: dict, stop) -> None:
                 except Exception:
                     logger.exception("Failed to publish %s from %s", out.subject, out.module)
             if helm is not None:
-                helm.apply(processor.actuation)
+                helm.apply(processor.actuation, conn_key=getattr(processor, "conn_key", None))
             tokens.set({key(s, src) for s, src in processor.dynamic_keys()})
 
             deadline += period
